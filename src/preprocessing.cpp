@@ -745,24 +745,28 @@ void Preprocessing::convertHelicalLineCoordsToMetaDataTable(
         else
         {
             // grow a filament
+            is_first = false;
             RFLOAT dist = sqrt((my_xcoord-prev_xcoord)*(my_xcoord-prev_xcoord) + (my_ycoord-prev_ycoord)*(my_ycoord-prev_ycoord));
-            RFLOAT added = -remaining_step;
-            while (added < dist)
+            if (dist == 0.)
+                continue;
+
+            RFLOAT added = step_pix - remaining_step;
+            while (added <= dist)
             {
-                added+= step_pix;
                 total_segments++;
                 filament_length += step_A;
                 RFLOAT new_x = prev_xcoord + (added / dist) * (my_xcoord-prev_xcoord);
                 RFLOAT new_y = prev_ycoord + (added / dist) * (my_ycoord-prev_ycoord);
                 RFLOAT psi_prior = -RAD2DEG(atan2(my_ycoord-prev_ycoord, my_xcoord-prev_xcoord));
                 // for second segment in a filament: set psi-prior of the first one equal to this one's psi-prior
-                if (is_first) MD_out.setValue(EMDL_ORIENT_PSI_PRIOR, psi_prior, MD_out.numberOfObjects()-1);
+                if (filament_length == step_A)
+                    MD_out.setValue(EMDL_ORIENT_PSI_PRIOR, psi_prior, MD_out.numberOfObjects()-1);
                 //std::cerr << "added="<<added << " newx,y= " << new_x << " , " << new_y<< " psi= " << psi_prior << " id= " << filament_id<< " l= "<<filament_length<< std::endl;
                 addOneHelicalSegment(MD_out, new_x, new_y,filament_id,
                                      psi_prior, filament_length, psi_prior_flip_ratio);
+                added += step_pix;
             }
-            remaining_step = added - dist;
-            is_first = false;
+            remaining_step = dist - (added - step_pix);
         }
 
         prev_xcoord = my_xcoord;
