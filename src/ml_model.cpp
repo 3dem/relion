@@ -1839,8 +1839,41 @@ void MlWsumModel::initZeros()
 
 }
 
+// nr_groups and nr_optics_groups are independent counts (see MlModel):
+// nr_groups counts the (micrograph/tomogram) groups with separate scale
+// corrections and sizes wsum_signal_product / wsum_reference_power, whereas
+// nr_optics_groups counts the optics groups and sizes sigma2_noise /
+// sumw_group / sumw_ctf2 / sumw_stMulti. They are in general NOT equal
+// (e.g. when a STAR file retains optics groups that no particle refers
+// to, issue #1387), so never derive one from the other. The pack/unpack
+// functions below index the vectors above by these counters; if a vector
+// size ever disagrees with its counter, that indexing would be out of
+// bounds, so turn such an inconsistency into a clean error instead.
+static void checkWsumGroupCounts(const MlWsumModel &wsum_model, const char *caller)
+{
+	if ((long long)wsum_model.wsum_signal_product.size() != (long long)wsum_model.nr_groups ||
+	    (long long)wsum_model.wsum_reference_power.size() != (long long)wsum_model.nr_groups ||
+	    (long long)wsum_model.sigma2_noise.size() != (long long)wsum_model.nr_optics_groups ||
+	    (long long)wsum_model.sumw_group.size() != (long long)wsum_model.nr_optics_groups ||
+	    (long long)wsum_model.sumw_ctf2.size() != (long long)wsum_model.nr_optics_groups ||
+	    (long long)wsum_model.sumw_stMulti.size() != (long long)wsum_model.nr_optics_groups)
+	{
+		REPORT_ERROR_STR(caller << ": inconsistent group counts:"
+		 << " nr_groups= " << wsum_model.nr_groups
+		 << " wsum_signal_product.size()= " << wsum_model.wsum_signal_product.size()
+		 << " wsum_reference_power.size()= " << wsum_model.wsum_reference_power.size()
+		 << " nr_optics_groups= " << wsum_model.nr_optics_groups
+		 << " sigma2_noise.size()= " << wsum_model.sigma2_noise.size()
+		 << " sumw_group.size()= " << wsum_model.sumw_group.size()
+		 << " sumw_ctf2.size()= " << wsum_model.sumw_ctf2.size()
+		 << " sumw_stMulti.size()= " << wsum_model.sumw_stMulti.size());
+	}
+}
+
 unsigned long long MlWsumModel::getPackSize()
 {
+	checkWsumGroupCounts(*this, "MlWsumModel::getPackSize");
+
 	unsigned long long packed_size = 0;
 	int spectral_size = (ori_size / 2) + 1;
 
@@ -1968,6 +2001,7 @@ void MlWsumModel::pack(MultidimArray<RFLOAT> &packed)
 }
 void MlWsumModel::unpack(MultidimArray<RFLOAT> &packed)
 {
+	checkWsumGroupCounts(*this, "MlWsumModel::unpack");
 
 	unsigned long long idx = 0;
 	int spectral_size = (ori_size / 2) + 1;
@@ -2050,10 +2084,13 @@ void MlWsumModel::unpack(MultidimArray<RFLOAT> &packed)
 
 void MlWsumModel::pack(MultidimArray<RFLOAT> &packed, int &piece, int &nr_pieces, bool do_clear)
 {
-
+	checkWsumGroupCounts(*this, "MlWsumModel::pack (chunked)");
 
 	// Determine size of the packed array
-	unsigned long long nr_groups = sigma2_noise.size();
+	// NOTE: do NOT use sigma2_noise.size() below (issue #1387): that is
+	// nr_optics_groups, whereas the scale-correction sums below are
+	// per (micrograph/tomogram) group and number nr_groups entries.
+	const unsigned long long nr_wsum_groups = wsum_signal_product.size();
 	unsigned long long nr_classes = pdf_class.size();
 	unsigned long long spectral_size = (ori_size / 2) + 1;
 	unsigned long long packed_size = 0;
@@ -2065,7 +2102,7 @@ void MlWsumModel::pack(MultidimArray<RFLOAT> &packed, int &piece, int &nr_pieces
 	packed_size += nr_optics_groups * 3 * spectral_size; // sigma2_noise[spectral_size] and sumw_stMulti[spectral_size] and sumw_ctf2[spectral_size]
 	packed_size += nr_optics_groups; // sumw_group
 	// for scale correction in groups
-	packed_size += 2 * nr_groups; // wsum_signal_product, wsum_reference_power
+	packed_size += 2 * nr_wsum_groups; // wsum_signal_product, wsum_reference_power
 	// for all class-related stuff
 	// data is complex: multiply by two!
 	packed_size += BPref.size() * 2 * (unsigned long long) BPref[0].getSize(); // BPref.data
@@ -2160,7 +2197,7 @@ void MlWsumModel::pack(MultidimArray<RFLOAT> &packed, int &piece, int &nr_pieces
 
 	}
 
-	for (int igroup = 0; igroup < nr_groups; igroup++)
+	for (int igroup = 0; igroup < nr_wsum_groups; igroup++)
 	{
 
 		if (ori_idx >= idx_start && ori_idx < idx_stop) DIRECT_MULTIDIM_ELEM(packed, idx++) = wsum_signal_product[igroup];
@@ -2236,9 +2273,11 @@ void MlWsumModel::pack(MultidimArray<RFLOAT> &packed, int &piece, int &nr_pieces
 
 void MlWsumModel::unpack(MultidimArray<RFLOAT> &packed, int piece, bool do_clear)
 {
+	checkWsumGroupCounts(*this, "MlWsumModel::unpack (chunked)");
 
-
-	int nr_groups = sigma2_noise.size();
+	// NOTE: do NOT use sigma2_noise.size() below (issue #1387)!
+	// see MlWsumModel::pack() for details.
+	const int nr_wsum_groups = (int)wsum_signal_product.size();
 	int nr_classes = pdf_class.size();
 	int spectral_size = (ori_size / 2) + 1;
 	unsigned long long idx_start;
@@ -2309,7 +2348,7 @@ void MlWsumModel::unpack(MultidimArray<RFLOAT> &packed, int piece, bool do_clear
 		ori_idx++;
 	}
 
-	for (int igroup = 0; igroup < nr_groups; igroup++)
+	for (int igroup = 0; igroup < nr_wsum_groups; igroup++)
 	{
 
 		if (ori_idx >= idx_start && ori_idx < idx_stop)
