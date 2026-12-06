@@ -30,8 +30,141 @@
 	#include <sys/types.h>
 	#include <sys/ipc.h>
 	#include <sys/sem.h>
+	#include <cerrno>
+	#include <cstring>
+	#include <chrono>
+	#include <thread>
+	#include <iostream>
 	#define SEMKEY 826976737978L /* key value for semget() */
 	#define PERMS 0666
+
+	// The semaphore below serialises, per GPU device, the "check free GPU
+	// memory + reserve an allocator pool" step between all processes on a
+	// node (including processes of other jobs: GPU memory is a node-wide
+	// resource, so the lock is intentionally node-wide too, see issue #1382).
+	// Taking the lock must not fail just because another process holds it:
+	// gpuSemLock() therefore waits, retrying transient semop() failures
+	// (EINTR is never auto-restarted; a removed set, EIDRM/EINVAL, is
+	// re-created via a fresh semget) until a total budget of
+	// SEM_LOCK_TIMEOUT_SECONDS has elapsed. Only then does it give up,
+	// with errno, the semaphore state and the last holder's pid in the
+	// error message, so that a failure is diagnosable (issues #738,
+	// #1177, #1382 reported a bare "semop lock error" with no errno).
+	#define SEM_LOCK_TIMEOUT_SECONDS 300 /* 5 minutes; named constant, adjust if legitimately long queues occur */
+	#define SEM_LOCK_POLL_MS 50
+	#define SEM_LOCK_MAX_REFRESH 3 /* max re-semget attempts after EIDRM/EINVAL */
+
+	static int gpuSemGet(int devid)
+	{
+		int id = semget(SEMKEY + devid, 1, IPC_CREAT | PERMS);
+		if (id < 0)
+		{
+			REPORT_ERROR_STR("Projector::computeFourierTransformMap: semget error for device " << devid
+				<< ": errno= " << errno << " (" << std::strerror(errno) << ")"
+				<< " key= " << (SEMKEY + devid));
+		}
+		return id;
+	}
+
+	// Take the per-device semaphore (semid passed by reference: it is
+	// refreshed in place if the set turns out to have been removed).
+	static void gpuSemLock(int &semid, int devid)
+	{
+		// IPC_NOWAIT on both operations: the pair is attempted atomically
+		// and fails with EAGAIN while another process holds the lock, so
+		// the retry/timeout policy below is under our control instead of
+		// an unbounded, signal-interruptible blocking semop().
+		struct sembuf op_lock[2] = { {0, 0, IPC_NOWAIT},              /* wait for sem #0 to become 0 */
+		                             {0, 1, (IPC_NOWAIT | SEM_UNDO)} }; /* then increment sem #0 by 1 */
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds(SEM_LOCK_TIMEOUT_SECONDS);
+		int nr_refresh = 0;
+		int waited_sec = 0;
+		while (true)
+		{
+			if (semop(semid, &op_lock[0], 2) == 0)
+				return;
+			const int my_errno = errno;
+			const bool past_deadline = (std::chrono::steady_clock::now() >= deadline);
+			if (my_errno == EIDRM || my_errno == EINVAL)
+			{
+				// The set was removed (e.g. systemd-logind RemoveIPC, ipcrm)
+				// or the cached id is stale: get a fresh id and retry.
+				if (nr_refresh < SEM_LOCK_MAX_REFRESH && !past_deadline)
+				{
+					nr_refresh++;
+					semid = gpuSemGet(devid);
+					continue;
+				}
+			}
+			else if ((my_errno == EAGAIN || my_errno == EINTR) && !past_deadline)
+			{
+				// EAGAIN: another process holds the lock; EINTR: a signal
+				// interrupted the attempt. Both are transient: keep trying
+				// until the deadline, with a progress note every minute.
+				const int elapsed = (int)std::chrono::duration_cast<std::chrono::seconds>(
+					std::chrono::steady_clock::now() - (deadline - std::chrono::seconds(SEM_LOCK_TIMEOUT_SECONDS))).count();
+				if (elapsed >= waited_sec + 60)
+				{
+					waited_sec = elapsed;
+					std::cerr << " Still waiting for the GPU-memory semaphore of device " << devid
+						<< " after " << elapsed << " s (held by another process on this node,"
+						<< " possibly of another job); will keep trying for up to "
+						<< SEM_LOCK_TIMEOUT_SECONDS << " s in total ..." << std::endl;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(SEM_LOCK_POLL_MS));
+				continue;
+			}
+			// Non-transient error, or the retry budget is exhausted:
+			// report everything that identifies the state.
+			const int semval = semctl(semid, 0, GETVAL);
+			const int sempid = semctl(semid, 0, GETPID);
+			REPORT_ERROR_STR("Projector::computeFourierTransformMap: semop lock error for device " << devid
+				<< ": errno= " << my_errno << " (" << std::strerror(my_errno) << ")"
+				<< " semid= " << semid << " key= " << (SEMKEY + devid)
+				<< " semval= " << semval << " last semop pid= " << sempid
+				<< " (gave up after up to " << SEM_LOCK_TIMEOUT_SECONDS << " s of retries)");
+		}
+	}
+
+	// Release the semaphore. Never fatal: if this fails, the value is
+	// already 0 (EAGAIN), the set is gone (EIDRM/EINVAL) or the state was
+	// otherwise disturbed externally; in all cases SEM_UNDO restores the
+	// value when this process exits, so a warning is enough.
+	static void gpuSemUnlock(int semid, int devid)
+	{
+		struct sembuf op_unlock[1] = { {0, -1, (IPC_NOWAIT | SEM_UNDO)} }; /* decrement sem #0 by 1 */
+		if (semop(semid, &op_unlock[0], 1) < 0)
+		{
+			std::cerr << " WARNING: Projector::computeFourierTransformMap: semop unlock for device " << devid
+				<< " failed with errno= " << errno << " (" << std::strerror(errno) << ")"
+				<< " semid= " << semid << "; continuing (SEM_UNDO will restore the value at process exit)."
+				<< std::endl;
+		}
+	}
+
+	// RAII guard: once armed, the destructor releases the semaphore on
+	// every exit path (including exceptions thrown while the lock is
+	// held, which previously skipped the unlock and relied on process
+	// exit + SEM_UNDO). release() unlocks explicitly and disarms.
+	class GpuSemGuard
+	{
+		int my_semid, my_devid;
+		bool armed;
+	public:
+		GpuSemGuard(): my_semid(-1), my_devid(-1), armed(false) {}
+		void arm(int semid, int devid) { my_semid = semid; my_devid = devid; armed = true; }
+		void disarm() { armed = false; }
+		void release()
+		{
+			if (armed)
+			{
+				gpuSemUnlock(my_semid, my_devid);
+				armed = false;
+			}
+		}
+		~GpuSemGuard() { release(); }
+	};
 #endif
 //#define DEBUG
 
@@ -164,11 +297,11 @@ void Projector::computeFourierTransformMap(
 	default:
 		REPORT_ERROR("Projector::computeFourierTransformMap%%ERROR: Dimension of the data array should be 2 or 3");
 	}
+#if defined _CUDA_ENABLED || defined _HIP_ENABLED
+	GpuSemGuard sem_guard; // releases the GPU-memory semaphore on every exit path once armed
+#endif
 #ifdef _CUDA_ENABLED
 	static int semid = -1;
-	struct sembuf op_lock[2]=  { 0, 0, 0, /* wait for sem #0 to become 0 */
-	     						 0, 1, SEM_UNDO /* then increment sem #0 by 1 */ };
-	struct sembuf op_unlock[1]= { 0, -1, (IPC_NOWAIT | SEM_UNDO) /* decrement sem #0 by 1 (sets it to 0) */ };
 
 	size_t mem_req, ws_sz;
 	int Faux_sz = padoridim*(padoridim/2+1);
@@ -201,11 +334,10 @@ void Projector::computeFourierTransformMap(
 		if (semid <0)
 		{
 			HANDLE_ERROR(cudaGetDevice(&devid));
-			if ( ( semid=semget(SEMKEY+devid, 1, IPC_CREAT | PERMS )) < 0 )
-				REPORT_ERROR("semget error");
+			semid = gpuSemGet(devid);
 		}
-		if (semop(semid, &op_lock[0], 2) < 0)
-			REPORT_ERROR("semop lock error");
+		gpuSemLock(semid, devid); // waits/retries for up to SEM_LOCK_TIMEOUT_SECONDS; updates semid if the set was removed
+		sem_guard.arm(semid, devid);
 
 		HANDLE_ERROR(cudaMemGetInfo(&mem_free, &mem_tot));
 		if(mem_free > mem_req)
@@ -213,8 +345,7 @@ void Projector::computeFourierTransformMap(
 		else
 		{
 			do_gpu = false; // change local copy of do_gpu variable
-			if (semop(semid, &op_unlock[0], 1) < 0)
-				REPORT_ERROR("semop unlock error");
+			sem_guard.release(); // unlock now (non-fatal if it fails); the tail will not unlock again
 		}
 	}
 	AccPtrFactory ptrFactory(allocator);
@@ -229,9 +360,6 @@ void Projector::computeFourierTransformMap(
 	}
 #elif _HIP_ENABLED
 	static int semid = -1;
-	struct sembuf op_lock[2]=  { 0, 0, 0, /* wait for sem #0 to become 0 */
-							 0, 1, SEM_UNDO /* then increment sem #0 by 1 */ };
-	struct sembuf op_unlock[1]= { 0, -1, (IPC_NOWAIT | SEM_UNDO) /* decrement sem #0 by 1 (sets it to 0) */ };
 
 	size_t mem_req, ws_sz;
 	int Faux_sz = padoridim*(padoridim/2+1);
@@ -263,11 +391,10 @@ void Projector::computeFourierTransformMap(
 		if (semid <0)
 		{
 			HANDLE_ERROR(hipGetDevice(&devid));
-			if ( ( semid=semget(SEMKEY+devid, 1, IPC_CREAT | PERMS )) < 0 )
-				REPORT_ERROR("semget error");
+			semid = gpuSemGet(devid);
 		}
-		if (semop(semid, &op_lock[0], 2) < 0)
-			REPORT_ERROR("semop lock error");
+		gpuSemLock(semid, devid); // waits/retries for up to SEM_LOCK_TIMEOUT_SECONDS; updates semid if the set was removed
+		sem_guard.arm(semid, devid);
 
 		HANDLE_ERROR(hipMemGetInfo(&mem_free, &mem_tot));
 		if(mem_free > mem_req)
@@ -275,8 +402,7 @@ void Projector::computeFourierTransformMap(
 		else
 		{
 			do_gpu = false; // change local copy of do_gpu variable
-			if (semop(semid, &op_unlock[0], 1) < 0)
-				REPORT_ERROR("semop unlock error");
+			sem_guard.release(); // unlock now (non-fatal if it fails); the tail will not unlock again
 		}
 	}
 	AccPtrFactory ptrFactory(allocator);
@@ -581,8 +707,7 @@ void Projector::computeFourierTransformMap(
 	if(allocator != NULL)
 	{
 		delete allocator;
-		if (semop(semid, &op_unlock[0], 1) < 0)
-			REPORT_ERROR("semop unlock error");
+		sem_guard.release(); // unlock (non-fatal if it fails); also disarms the guard
 	}
 #endif
 
