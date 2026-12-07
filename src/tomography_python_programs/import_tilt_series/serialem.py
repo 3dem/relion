@@ -105,15 +105,20 @@ def import_tilt_series_from_serial_em(
 
     base_names_tilt_image_ids = [Path(file).stem for file in tilt_image_ids]
 
+    # mdoc_files and tomogram_ids are zipped below, so filter them together.
+    # Match on the mdoc name without the prefix.
     matches = []
-    for item in tomogram_ids:
-        base_name = Path(item).stem
+    for mdoc_file, item in zip(mdoc_files, tomogram_ids):
+        base_name = _utils.mdoc.construct_tomogram_id(mdoc_file, prefix='')
         for name in base_names_tilt_image_ids:
             if base_name in name:
-                matches.append(item)
+                matches.append((mdoc_file, item))
                 break
+        else:
+            console.log(f'WARNING: no image files found for {mdoc_file}, skipping it.')
 
-    tomogram_ids = matches
+    mdoc_files = [mdoc_file for mdoc_file, _ in matches]
+    tomogram_ids = [item for _, item in matches]
     #
 
     tilt_series_star_files = [
