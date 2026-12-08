@@ -40,7 +40,7 @@ class RlnTiltSeriesSet(BaseModel):
         if 'global' not in star:
             raise ValueError(
                 f'{filename} has no data_global block. '
-                "Use the tomography job's tilt_series_ctf.star file as input."
+                "Use a tomography tilt-series STAR file, such as tilt_series.star or tilt_series_ctf.star."
             )
         global_df = star['global'].set_index('rlnTomoName', drop=False)
         if tilt_series_id is not None:  # get single tilt-series
