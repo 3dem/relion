@@ -1,3 +1,5 @@
+import pytest
+
 from tomography_python_programs._metadata_models.relion.tilt_series import RlnTiltSeries
 from tomography_python_programs._metadata_models.relion.tilt_series_set import RlnTiltSeriesSet
 
@@ -15,6 +17,13 @@ def test_read_global_metadata(global_relion_metadata_file, run_in_project_direct
     assert len(relion_metadata.tilt_series) == 5
     assert len(relion_metadata.global_data) == 5
     assert relion_metadata.global_data.shape == (5, 13)
+
+
+def test_reading_single_particle_metadata_explains_the_required_tomography_input(tmp_path):
+    micrographs = tmp_path / 'micrographs_ctf.star'
+    micrographs.write_text('data_micrographs\n\nloop_\n_rlnMicrographName #1\nimage.mrc\n')
+    with pytest.raises(ValueError, match='data_global.*tilt_series_ctf[.]star'):
+        RlnTiltSeriesSet.from_star_file(micrographs)
 
 
 def test_global_metadata_correctly_ordered(relion_metadata, run_in_project_directory):
