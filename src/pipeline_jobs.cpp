@@ -7065,9 +7065,11 @@ bool RelionJob::getCommandsTomoPickTomogramsJob(std::string &outputname, std::ve
 
     MetaDataTable MDtest;
     MDtest.read(joboptions["in_tomoset"].getString(), "global");
-    if (!MDtest.containsLabel(EMDL_TOMO_RECONSTRUCTED_TOMOGRAM_FILE_NAME))
+    const bool has_recon = MDtest.containsLabel(EMDL_TOMO_RECONSTRUCTED_TOMOGRAM_FILE_NAME);
+    const bool has_denoised = MDtest.containsLabel(EMDL_TOMO_RECONSTRUCTED_TOMOGRAM_DENOISED_FILE_NAME);
+    if (!has_recon && !has_denoised)
     {
-        error_message = "ERROR: the tomogram star file does not contain the label rlnTomoReconstructedTomogram";
+        error_message = "ERROR: the tomogram star file does not contain either rlnTomoReconstructedTomogram or rlnTomoReconstructedTomogramDenoised";
         return false;
     }
 
