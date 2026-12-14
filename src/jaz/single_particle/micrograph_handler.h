@@ -40,12 +40,32 @@ class MicrographHandler
 		int nr_omp_threads, firstFrame, lastFrame;
 		double movie_angpix, coords_angpix, data_angpix, hotCutoff;
 		int eer_upsampling, eer_grouping;
-	
+
+		// PASR (post-acquisition super resolution): nearest-neighbour pixel
+		// duplication of the micrograph movies after loading.
+		//   pasr_upscaling      = MOVIE doubling factor (1 = off, 2 = on).
+		//   pasr_grid_upscaling = particle/alignment-GRID doubling factor:
+		//       2 = "round 1" (input particles are at the native movie
+		//           sampling, so the grid must be doubled too);
+		//       1 = "round 2+" (input particles are already PASR-scaled /
+		//           finer than the movie, so the grid is kept as-is and only
+		//           the movie is doubled to match it).
+		// NOTE: movie_angpix and the micrograph metadata (ShiftX/Y, motion
+		// model, width/height) always describe the ORIGINAL (un-upscaled)
+		// movie; the effective pixel size of the loaded movie is
+		// getEffectiveMovieAngpix().
+		int pasr_upscaling;
+		int pasr_grid_upscaling;
+
 		bool debug, saveMem, ready;
-	
+
 		std::string corrMicFn;
-	
+
 		gravis::t2Vector<int> micrograph_size;
+
+		// pixel size of the movie as loaded into memory (i.e. after PASR
+		// upscaling, if enabled)
+		double getEffectiveMovieAngpix() const;
 
 
 	// initialise corrected/uncorrected micrograph dictionary, then

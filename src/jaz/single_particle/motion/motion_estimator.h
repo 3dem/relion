@@ -89,6 +89,13 @@ class MotionEstimator
 
 		double getCCPad();
 
+		// PASR: particle/alignment-GRID doubling factor (2 = round 1, where the
+		// grid is doubled along with the movies; 1 = round 2+ or off, where the
+		// grid is kept as-is). This is the factor that scales the alignment box
+		// sizes, pixel sizes, sigmas and offset ranges - NOT the movie-doubling
+		// factor (micrographHandler->pasr_upscaling).
+		int getPasrGridUpscaling() const;
+
 		static std::vector<bool> findUnfinishedJobs(
                 const std::vector<MetaDataTable>& mdts, std::string path);
 
@@ -135,6 +142,20 @@ class MotionEstimator
             ReferenceMap* reference;
             ObservationModel* obsModel;
             MicrographHandler* micrographHandler;
+
+            // PASR: copy of the observation model on the fine alignment grid
+            // (box sizes multiplied and pixel sizes divided by
+            // micrographHandler->pasr_grid_upscaling), used for making
+            // reference predictions that match the extracted movie. Only set
+            // in PASR round 1 (where the grid is doubled); null otherwise
+            // (round 2+ and off use the regular obsModel, whose grid already
+            // matches the (doubled) movie).
+            ObservationModel* obsModelPasr;
+
+            // width of the FCC/B-factor tables (radial frequency bins), i.e.
+            // the half-box size of the grid on which the FCCs are computed
+            // (fine alignment grid in PASR round 1; otherwise the regular grid)
+            int sh_fcc;
 
 
         void updateFCC(

@@ -2571,6 +2571,8 @@ Please also cite relevant papers when you used external programs or their algori
     Abrishami et al. (2020) Prog. Biophys. Mol. Biol. (PMID: 32470354) \n\n\
 * Topaz auto-picking:\n\
     Bepler et al. (2019) Nature Methods (PMID: 31591578) \n\
+* Post-Acquisition Super Resolution (PASR):\n\
+    Burton Smith & Murata (2026) IUCrJ (PMID: 42683649) \n\
 * Postscript plots are made using CPlot2D from http://www.amzsaki.com\n\n\
 \
 About the start up screen:\n\n\

@@ -18,7 +18,8 @@ class MovieLoader
 				int frame0,
 				int numFrames,
 				RFLOAT hot,
-				int num_threads);
+				int num_threads,
+				int upsample = 1);
 
 		template <typename T>
 		static BufferedImage<T> readEER(
@@ -46,7 +47,8 @@ BufferedImage<T> MovieLoader::readDense(
 			int frame0,
 			int numFrames,
 			RFLOAT hot,
-			int num_threads)
+			int num_threads,
+			int upsample)
 {
 	const bool isCompressedMRC = CompressedMRCReader::isCompressedMRC(movieFn);
 
@@ -95,8 +97,19 @@ BufferedImage<T> MovieLoader::readDense(
 		REPORT_ERROR_STR(tag << "incompatible defect mask - size is different from " << movieFn);
 	}
 
+	if (upsample < 1)
+	{
+		REPORT_ERROR_STR(tag << "upsample factor must be >= 1");
+	}
 
-	BufferedImage<T> out(w0, h0, fc);
+	// PASR (post-acquisition super resolution): with upsample > 1 each pixel
+	// is duplicated into a 2x2 block (nearest-neighbour
+	// upscaling), so the returned movie has 2x finer sampling.
+	// Python raw movie implementation had 3x and 4x option, but during 
+	// testing, at no point were they a worthwhile improvement over 2x.
+	// Gain correction and defect fixing above are applied at the native
+	// resolution, before the duplication.
+	BufferedImage<T> out(w0*upsample, h0*upsample, fc);
 
 	for (long f = 0; f < fc; f++)
 	{
@@ -125,7 +138,27 @@ BufferedImage<T> MovieLoader::readDense(
 			fixDefects(muGraphFrame, defectivePixels, num_threads, false);
 		}
 
-		out.getSliceRef(f).copyFrom(muGraphFrame);
+		if (upsample > 1)
+		{
+			// nearest-neighbour upscaling: duplicate each pixel into an
+			// upsample x upsample block. Gather-style (iterate over the output)
+			// for coalesced writes.
+			RawImage<T> outFrame = out.getSliceRef(f);
+			const long int wO = w0*upsample;
+			const long int total = wO*(h0*upsample);
+
+			#pragma omp parallel for num_threads(num_threads)
+			for (long int i = 0; i < total; i++)
+			{
+				const long int y = i / wO;
+				const long int x = i - y*wO;
+				outFrame(x, y) = muGraphFrame(x/upsample, y/upsample);
+			}
+		}
+		else
+		{
+			out.getSliceRef(f).copyFrom(muGraphFrame);
+		}
 	}
 
 	return out;
