@@ -40,7 +40,8 @@
 using namespace gravis;
 
 MotionEstimator::MotionEstimator()
-	:   paramsRead(false), ready(false)
+	:   paramsRead(false), ready(false),
+		obsModelPasr(0), sh_fcc(0)
 {
 }
 
@@ -113,6 +114,48 @@ void MotionEstimator::init(
 	s_ref = reference->s;
 	sh_ref = s_ref/2 + 1;
 	angpix_ref = reference->angpix;
+
+	// PASR round 1: alignment is performed on the pixel-doubled grid. The
+	// micrograph movies are pixel-doubled in MicrographHandler::loadMovie(),
+	// and the input particles are at the native movie sampling, so the
+	// alignment box sizes and pixel sizes must be scaled by the GRID factor to
+	// match. NOTE: micrographHandler->movie_angpix and the metadata shifts
+	// (ShiftX/Y, motion model) stay in the original (coarse) pixels - only
+	// these working quantities are fine-grid. The conversions (e.g.
+	// outputScale in loadInitialTracks, moviePs in extractMovieStackFS) then
+	// produce correct fine-grid trajectories and offsets automatically.
+	//
+	// PASR round 2+ (pasr_grid_upscaling == 1) and PASR off: the grid is NOT
+	// doubled here. In round 2+ the input particles are already PASR-scaled
+	// (finer than the native movie), so doubling only the movie
+	// (pasr_upscaling == 2) brings the movie onto the existing particle grid -
+	// no grid transform is needed.
+	sh_fcc = sh_ref;
+
+	if (micrographHandler->pasr_grid_upscaling > 1)
+	{
+		const int pasr = micrographHandler->pasr_grid_upscaling;
+
+		for (size_t og = 0; og < s.size(); og++)
+		{
+			s[og] *= pasr;
+			sh[og] = s[og]/2 + 1;
+			angpix[og] /= pasr;
+		}
+
+		sh_fcc = s_ref*pasr/2 + 1;
+
+		// Reference predictions must be made on the same (fine) grid as the
+		// extracted movie, so keep a separate observation model with the fine
+		// box sizes and pixel sizes.
+		obsModelPasr = new ObservationModel(*obsModel);
+
+		for (size_t og = 0; og < s.size(); og++)
+		{
+			obsModelPasr->setBoxSize(og, s[og]);
+			obsModelPasr->setPixelSize(og, angpix[og]);
+		}
+	}
 
 	if (!global_init && micrographHandler->corrMicFn == "")
 	{
@@ -214,7 +257,7 @@ void MotionEstimator::process(
 	{
 		for (int i = 0; i < nr_omp_threads; i++)
 		{
-			FscHelper::initFscTable(sh_ref, fc, tables[i], weights0[i], weights1[i]);
+			FscHelper::initFscTable(sh_fcc, fc, tables[i], weights0[i], weights1[i]);
 		}
 	}
 
@@ -422,8 +465,10 @@ void MotionEstimator::prepMicrograph(
 				bool unregGlob, 
 				std::vector<d2Vector>& globalComponent_out*/
 			
+	// PASR: predict on the fine grid (obsModelPasr) so that the predictions
+	// match the pixel-doubled extracted movie
 	std::vector<Image<Complex>> preds = reference->predictAll(
-				mdt, *obsModel, ReferenceMap::Own, nr_omp_threads);
+				mdt, obsModelPasr? *obsModelPasr : *obsModel, ReferenceMap::Own, nr_omp_threads);
 
 	if (!no_whitening)
 	{
@@ -458,9 +503,15 @@ void MotionEstimator::prepMicrograph(
 		{
 			std::vector<std::vector<gravis::d2Vector>> initialTracks(pc, globTrack);
 
+			// PASR: globOffMax is a search limit in pixels of the working
+			// (alignment) grid; scale it by the GRID-doubling factor to keep
+			// the same physical range (NOP when the grid is not doubled,
+			// i.e. pasr_grid_upscaling == 1 in round 2+ / off).
+			const int globOffMaxFine = globOffMax * micrographHandler->pasr_grid_upscaling;
+
 			globOffsets = MotionHelper::getGlobalOffsets(
 						movieCC, initialTracks, cc_pad, 0.25 * s[ogmg],
-						globOffMax, globOffMax, nr_omp_threads);
+						globOffMaxFine, globOffMaxFine, nr_omp_threads);
 		}
 
 		if (diag)
@@ -497,7 +548,9 @@ void MotionEstimator::prepMicrograph(
 		std::vector<gravis::d2Vector> globOffsets;
 
 		globOffsets = MotionHelper::getGlobalOffsets(
-					movieCC, myInitialTracks, cc_pad, 0.25*s[ogmg], globOffMax, globOffMax, nr_omp_threads);
+					movieCC, myInitialTracks, cc_pad, 0.25*s[ogmg],
+					globOffMax*micrographHandler->pasr_grid_upscaling,
+					globOffMax*micrographHandler->pasr_grid_upscaling, nr_omp_threads);
 
 		for (int p = 0; p < pc; p++)
 		{
@@ -635,8 +688,10 @@ void MotionEstimator::updateFCC(
 			shiftImageInFourierTransform(obs[f](), obs[f](), s[og], -tracks[p][f].x, -tracks[p][f].y);
 		}
 
+		// PASR: predict on the fine grid (obsModelPasr) so that the
+		// prediction matches the pixel-doubled observed movie
 		Image<Complex> pred = reference->predict(
-				mdt, p, *obsModel, ReferenceMap::Opposite);
+				mdt, p, obsModelPasr? *obsModelPasr : *obsModel, ReferenceMap::Opposite);
 
 		const double scale = (s_ref * angpix_ref)/(s[og] * angpix[og]);
 
@@ -654,7 +709,7 @@ void MotionEstimator::writeFCC(
 		std::string fn_root)
 {
 	
-	Image<RFLOAT> fccDataSum(sh_ref,fc), fccWeight0Sum(sh_ref,fc), fccWeight1Sum(sh_ref,fc);
+	Image<RFLOAT> fccDataSum(sh_fcc,fc), fccWeight0Sum(sh_fcc,fc), fccWeight1Sum(sh_fcc,fc);
 	fccDataSum.data.initZeros();
 	fccWeight0Sum.data.initZeros();
 	fccWeight1Sum.data.initZeros();
@@ -662,7 +717,7 @@ void MotionEstimator::writeFCC(
 	for (int i = 0; i < fccData.size(); i++)
 	{
 		for (int y = 0; y < fc; y++)
-		for (int x = 0; x < sh_ref; x++)
+		for (int x = 0; x < sh_fcc; x++)
 		{
 			fccDataSum(y,x) += fccData[i](y,x);
 			fccWeight0Sum(y,x) += fccWeight0[i](y,x);
@@ -880,6 +935,11 @@ void MotionEstimator::proposeDosePerFrame(double dpf, std::string metaFn, int ve
 double MotionEstimator::getCCPad()
 {
 	return cc_pad;
+}
+
+int MotionEstimator::getPasrGridUpscaling() const
+{
+	return micrographHandler->pasr_grid_upscaling;
 }
 
 std::vector<bool> MotionEstimator::findUnfinishedJobs(

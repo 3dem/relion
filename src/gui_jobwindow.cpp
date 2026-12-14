@@ -2276,6 +2276,8 @@ void JobWindow::initialiseMotionrefineWindow()
 
 	place("do_float16", TOGGLE_DEACTIVATE);
 
+	place("pasr_mode", TOGGLE_DEACTIVATE);
+
 	tab1->end();
 
 	tab2->begin();

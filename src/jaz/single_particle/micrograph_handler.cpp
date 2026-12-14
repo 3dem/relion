@@ -38,8 +38,17 @@ MicrographHandler::MicrographHandler()
 	  last_movieFn(""),
 	  corrMicFn(""),
 	  eer_upsampling(-1),
-	  eer_grouping(-1)
+	  eer_grouping(-1),
+	  pasr_upscaling(1),
+	  pasr_grid_upscaling(1)
 {}
+
+double MicrographHandler::getEffectiveMovieAngpix() const
+{
+	// The PASR upsampling duplicates pixels, making the sampling of the
+	// loaded movie finer by the same factor.
+	return movie_angpix / pasr_upscaling;
+}
 
 void MicrographHandler::init(
 		// in:
@@ -404,6 +413,14 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 
 	const bool isEER = EERRenderer::isEER(movieFn);
 
+	if (isEER && pasr_upscaling > 1)
+	{
+		REPORT_ERROR_STR("PASR upscaling is only supported for dense (MRC/TIFF) movies, "
+		                 << "but the movie " << movieFn << " is in EER format.\n"
+		                 << "For EER data, use --eer_upsampling instead (it renders the movies "
+		                 << "at a finer sampling natively).");
+	}
+
 	if (mgHasGain)
 	{
 		if (gainFn != last_gainFn)
@@ -473,12 +490,13 @@ std::vector<std::vector<Image<Complex>>> MicrographHandler::loadMovie(
 			movieFn, gainRefToUse, defectMaskToUse,
 			frame0, fc,
 			hotCutoff,
-			nr_omp_threads);
+			nr_omp_threads,
+			pasr_upscaling);
 	}
 	
 	std::vector<std::vector<Image<Complex>>> movie = SpaExtraction::extractMovieStackFS(
 			mdt, muGraph, s,
-			angpix, coords_angpix, movie_angpix, data_angpix,
+			angpix, coords_angpix, getEffectiveMovieAngpix(), data_angpix,
 			offsets_in, offsets_out, 
 			nr_omp_threads);
 	
@@ -531,6 +549,15 @@ void MicrographHandler::loadInitialTracks(
 				coords_angpix / (movie_angpix * micrograph.getWidth()),
 				coords_angpix / (movie_angpix * micrograph.getHeight()));
 
+	// NOTE (PASR): movie_angpix is always the pixel size of the ORIGINAL
+	// (un-upscaled) movie, because the metadata shifts returned by
+	// getShiftAt() below are in those pixels. If Angpix is the pixel size
+	// of a finer working grid (e.g. the pixel-doubled alignment grid when
+	// --pasr is on), then outputScale = movie_angpix/angpix equals the PASR
+	// factor and the trajectories come out in the finer grid's pixels, with
+	// the correct physical (Angstrom) scale. Do NOT fix this by making
+	// movie_angpix effective-fine here without also rescaling the metadata
+	// shifts - silently introduces a factor-of-PASR error.
 	const double outputScale = movie_angpix / angpix;
 
 	globalComponent_out = std::vector<d2Vector>(fc, d2Vector(0,0));

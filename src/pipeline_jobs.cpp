@@ -5911,6 +5911,9 @@ The mask used for this postprocessing will be applied to the unfiltered half-map
 	joboptions["first_frame"] = JobOption("First movie frame: ", 1., 1., 10., 1, "First movie frame to take into account in motion fit and combination step");
 	joboptions["last_frame"] = JobOption("Last movie frame: ", -1., 5., 50., 1, "Last movie frame to take into account in motion fit and combination step. Values equal to or smaller than 0 mean 'use all frames'.");
 
+	// PASR (post-acquisition super resolution)
+	joboptions["pasr_mode"] = JobOption("Apply PASR to data:", std::vector<std::string>{"No", "Yes (Round 1)", "Yes (Round 2+)"}, 0, "Post-acquisition super resolution (PASR): duplicate each pixel 2x in the micrograph movies (nearest-neighbour upscaling). Only MRC/TIFF movies are supported, not EER (use --eer_upsampling).\n\nNo: do not apply PASR.\n\nRound 1: double both the particle grid (box size x2, pixel size /2) and the movie sampling. Use for the FIRST polishing pass, when the input particles are at the native movie sampling. The polished output particles will then have twice the box size and half the pixel size.\n\nRound 2+: double the movies but KEEP the particle grid as-is. Use for SUBSEQUENT polishing passes, when the input particles are already PASR-scaled (finer than the movies); the doubled movie then matches the existing grid without over-upsampling it, and the output box size / pixel size stay unchanged. MULTI-ROUND PASR IS CURRENTLY EXPERIMENTAL: testing has not demonstrated much improvement beyond the first round and does not cause overfitting, but is included to prevent box size explosion in the original logic I added to RELION.");
+
 	joboptions["extract_size"] = JobOption("Extraction size (pix in unbinned movie):", -1, 64, 1024, 8, "Size of the extracted particles in the unbinned original movie(in pixels). This should be an even number.");
 	joboptions["rescale"] = JobOption("Re-scaled size (pixels): ", -1, 64, 1024, 8, "The re-scaled value needs to be an even number.");
 
@@ -5997,6 +6000,23 @@ bool RelionJob::getCommandsMotionrefineJob(std::string &outputname, std::vector<
 	if (joboptions["do_float16"].getBoolean())
 	{
 		command += " --float16 ";
+	}
+
+	// originally was a simple toggle, but was struggling to get the logic
+	// for reference scaling to NOT explode box sizes (and crash) 
+	// if using multiple rounds of PASR.
+	// I don't usually do more than one round of polishing, so in my 
+	// limited testing of this, multiple rounds of PASR don't appear to help
+	// but they don't appear to hurt either. - RNBS
+	const std::string pasr_mode = joboptions["pasr_mode"].getString();
+
+	if (pasr_mode == "Round 1")
+	{
+		command += " --pasr ";
+	}
+	else if (pasr_mode == "Round 2+")
+	{
+		command += " --pasr_round2 ";
 	}
 
 	if (joboptions["do_param_optim"].getBoolean())

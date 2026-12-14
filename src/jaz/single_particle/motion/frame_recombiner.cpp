@@ -120,6 +120,27 @@ void FrameRecombiner::init(
 	this->angpix_ref = angpix_ref;
 	this->maxFreq = maxFreq;
 
+	// PASR round 1: alignment and the output are performed on the pixel-doubled
+	// grid (the micrograph movies are pixel-doubled in
+	// MicrographHandler::loadMovie(), and the input particles are at the native
+	// movie sampling). Rebase the reference box size and pixel size onto the
+	// fine grid, so the output-size formulas below produce the fine-sampled
+	// output (box size x2, pixel size /2, same field of view). 
+	//
+	// PASR round 2+ (pasr_grid_upscaling == 1): the input particles are already
+	// PASR-scaled, so the grid (and hence the output box size / pixel size) is
+	// kept as-is. The pixel-doubled movie enters the output-size formulas below 
+	// through angpix_mov = getEffectiveMovieAngpix(), which then matches the 
+	// particle grid.
+	if (micrographHandler->pasr_grid_upscaling > 1)
+	{
+		const int pasr = micrographHandler->pasr_grid_upscaling;
+
+		s_ref *= pasr;
+		sh_ref = s_ref/2 + 1;
+		angpix_ref /= pasr;
+	}
+
 	/*
 	  OLD:
 
@@ -177,7 +198,8 @@ void FrameRecombiner::init(
 	data_angpix.resize(nog);
 	freqWeights.resize(nog);
 
-	const double angpix_mov = micrographHandler->movie_angpix; // TODO: TAKANORI: make sure the movie_angpix is the same for all micrographs
+	// PASR: use the pixel size of the (upscaled) movie as loaded into memory
+	const double angpix_mov = micrographHandler->getEffectiveMovieAngpix(); // TODO: TAKANORI: make sure the movie_angpix is the same for all micrographs
 
 	// The optics group is used only to account for different pixel sizes.
 	// Dose weighting uses information from all optics groups.

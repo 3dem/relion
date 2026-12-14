@@ -130,6 +130,18 @@ void MotionParamEstimator::init(
 		}
 	}
 
+	// PASR round 1: the AlignmentSet must be built on the pixel-doubled grid,
+	// so that the tracks (which are in fine-grid pixels) and the accumulated
+	// CC pixels are consistent with the extracted movie. In round 2+ / off the
+	// grid is not doubled (pasr_grid_upscaling == 1), so this is a NOP.
+	const int pasr = motionEstimator->getPasrGridUpscaling();
+
+	if (pasr > 1)
+	{
+		s *= pasr;
+		sh = s/2 + 1;
+	}
+
     if (!motionEstimator->isReady())
     {
         REPORT_ERROR("ERROR: MotionParamEstimator initialized before MotionEstimator.");
@@ -394,9 +406,18 @@ void MotionParamEstimator::evaluateParams(
 
     for (int i = 0; i < paramCount; i++)
     {
-        sig_v_vals_px[i] = motionEstimator->normalizeSigVel(sig_vals[i][0], reference->angpix);
-        sig_d_vals_px[i] = motionEstimator->normalizeSigDiv(sig_vals[i][1], reference->angpix);
-        sig_a_vals_px[i] = motionEstimator->normalizeSigAcc(sig_vals[i][2], reference->angpix);
+        // PASR round 1: the tracks live on the pixel-doubled grid, so the
+        // velocity and acceleration sigmas (in A and A/dose) must be converted
+        // to fine-grid pixels (divide by the grid-doubling factor). In round
+        // 2+ / off the grid is not doubled (factor 1), so the sigmas use
+        // reference->angpix unchanged. The divergence sigma is normalized by
+        // coords_angpix inside normalizeSigDiv() (positions are in
+        // coords_angpix pixels), which is unaffected by PASR.
+        const double angpix_eff = reference->angpix / motionEstimator->getPasrGridUpscaling();
+
+        sig_v_vals_px[i] = motionEstimator->normalizeSigVel(sig_vals[i][0], angpix_eff);
+        sig_d_vals_px[i] = motionEstimator->normalizeSigDiv(sig_vals[i][1], angpix_eff);
+        sig_a_vals_px[i] = motionEstimator->normalizeSigAcc(sig_vals[i][2], angpix_eff);
     }
 
     int pctot = 0;
@@ -541,7 +562,11 @@ void MotionParamEstimator::prepAlignment()
             continue;
         }
 
-		const int maxRangeP = 2 * motionEstimator->getCCPad() * maxRange;
+		// PASR round 1: maxRange is in pixels of the working (alignment) grid;
+		// with the grid doubled the same physical motion range corresponds to
+		// twice as many pixels. Scale by the grid-doubling factor (NOP;
+		// factor 1, in round 2+ / off where the grid is not doubled).
+		const int maxRangeP = 2 * motionEstimator->getCCPad() * maxRange * motionEstimator->getPasrGridUpscaling();
 
         #pragma omp parallel for num_threads(nr_omp_threads)
         for (int p = 0; p < pc; p++)

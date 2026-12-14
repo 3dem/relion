@@ -64,6 +64,32 @@ void MotionRefiner::read(int argc, char **argv)
 	micrographHandler.lastFrame = textToInteger(parser.getOption("--last_frame", "Last movie frame to process (default is all)", "-1")) - 1;
 	only_do_unfinished = parser.checkOption("--only_do_unfinished", "Skip those steps for which output files already exist.");
 	verb = textToInteger(parser.getOption("--verb", "Verbosity", "1"));
+
+	const bool pasr_round1 = parser.checkOption("--pasr", "PASR post-acquisition super resolution, ROUND 1: duplicate each pixel 2x in the micrograph movies (nearest-neighbour upscaling) AND double the particle grid (box size x2, pixel size /2). Use for the FIRST polishing pass, when the input particles are at the native movie sampling. Only for dense (MRC/TIFF) movies, not EER.");
+	const bool pasr_round2 = parser.checkOption("--pasr_round2", "PASR post-acquisition super resolution, ROUND 2+: duplicate each pixel 2x in the micrograph movies (nearest-neighbour upscaling) but KEEP the particle grid as-is. Use for SUBSEQUENT polishing passes, when the input particles are already PASR-scaled (finer than the movies): the doubled movie then matches the existing particle grid without over-upsampling it, and the output box size/pixel size stay unchanged.");
+
+	if (pasr_round1 && pasr_round2)
+	{
+		REPORT_ERROR("--pasr (PASR round 1) and --pasr_round2 (PASR round 2+) are mutually exclusive; please choose one.");
+	}
+
+	if (pasr_round1)
+	{
+		// Round 1: double the movie AND the particle grid.
+		micrographHandler.pasr_upscaling = 2;
+		micrographHandler.pasr_grid_upscaling = 2;
+	}
+	else if (pasr_round2)
+	{
+		// Round 2+: double the movie only; keep the (already finer) grid.
+		micrographHandler.pasr_upscaling = 2;
+		micrographHandler.pasr_grid_upscaling = 1;
+	}
+	else
+	{
+		micrographHandler.pasr_upscaling = 1;
+		micrographHandler.pasr_grid_upscaling = 1;
+	}
 	
 	motionEstimator.read(parser, argc, argv);
 	motionParamEstimator.read(parser, argc, argv);
@@ -102,6 +128,13 @@ void MotionRefiner::read(int argc, char **argv)
 		// Change in grouping needs changes in ImageZ, DoseRate and interpolation of ShiftX/Y and scaling of MotionModelCoeffs
 		std::cerr << "At the moment, Polishing does not support changing --eer_upsampling and --eer_grouping from the values used in MotionCorr job.\n";
 		std::cerr << "You need to manually modify trajectory STAR files for it." << std::endl;
+	}
+
+	if (micrographHandler.pasr_upscaling > 1 && (micrographHandler.eer_upsampling > 0 || micrographHandler.eer_grouping > 0))
+	{   // no point in PASR for EER data. TODO: return 16K pixel sub-sampling option
+		REPORT_ERROR("--pasr / --pasr_round2 (PASR pixel doubling) cannot be combined with --eer_upsampling or --eer_grouping: "
+		             "PASR only supports dense (MRC/TIFF) movies, while those options apply to EER movies. "
+		             "If your movies are in EER format, use --eer_upsampling 2 instead of --pasr.");
 	}
 	
 	// Check for errors in the command-line option
@@ -202,6 +235,27 @@ void MotionRefiner::init()
 		micrographHandler.init(
 			chosenMdts, verb, nr_omp_threads, // in
 			fc0, fractDose, metaFn); // out
+
+		// text explains below.	
+		if (verb > 0 && micrographHandler.pasr_upscaling > 1)
+		{
+			std::cout << " + PASR: micrograph movies will be pixel-doubled ("
+					  << micrographHandler.movie_angpix << " -> "
+					  << micrographHandler.getEffectiveMovieAngpix() << " A/px)." << std::endl;
+
+			if (micrographHandler.pasr_grid_upscaling > 1)
+			{
+				std::cout << "   - PASR round 1: the particle grid is doubled too, so the polished output"
+						  << std::endl;
+				std::cout << "     particles will have twice the box size and half the pixel size." << std::endl;
+			}
+			else
+			{
+				std::cout << "   - PASR round 2+: the particle grid is kept as-is (the input particles are already"
+						  << std::endl;
+				std::cout << "     PASR-scaled), so the output box size and pixel size are unchanged." << std::endl;
+			}
+		}
 
 		chosenMdts = micrographHandler.cullMissingMovies(chosenMdts, verb);
 		
