@@ -399,7 +399,8 @@ endif()
 # Basically, this is a workaround for several GCC/binutils issues in versions still commonly encountered
 # in the wild.
 set(RELION_LIB_LINK relion_lib)
-if(CMAKE_INTERPROCEDURAL_OPTIMIZATION AND NOT BUILD_SHARED_LIBS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+if(NOT BUILD_SHARED_LIBS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   (CMAKE_INTERPROCEDURAL_OPTIMIZATION OR CMAKE_CXX_FLAGS MATCHES "(^|[ \t])-flto(=[^ \t]*)?([ \t]|$)"))
 	set(RELION_LIB_LINK -Wl,--whole-archive relion_lib -Wl,--no-whole-archive)
 	message(STATUS "LTO with static relion_lib: linking programs with --whole-archive")
 endif()
