@@ -23,13 +23,13 @@
 # This script finds Conda environment and its Python executable
 # and puts it into PYTHON_EXE_PATH.
 # It requires that CONDA_ENV_NAME is set.
-# It also find the Torch home and puts it into TORCH_HOME_PATH.
+# It also sets TORCH_HOME_PATH if provided via -DTORCH_HOME_PATH or the TORCH_HOME environment variable.
 
 
 set(PYTHON_EXE_PATH "" CACHE PATH "Path to Python executable")
 
-if(NOT PYTHON_EXE_PATH STREQUAL "" AND NOT EXISTS "${PYTHON_EXE_PATH}")
-  message(WARNING "Provided path to the Python executable does not exist: ${PYTHON_EXE_PATH}")
+if(NOT PYTHON_EXE_PATH STREQUAL "" AND (NOT EXISTS "${PYTHON_EXE_PATH}" OR IS_DIRECTORY "${PYTHON_EXE_PATH}"))
+  message(WARNING "Provided path to the Python executable does not exist or is a directory: ${PYTHON_EXE_PATH}")
   set(PYTHON_EXE_PATH "")
 endif ()
 
@@ -69,43 +69,33 @@ if (PYTHON_EXE_PATH STREQUAL "")
       message(
               WARNING
               "Could NOT find path to Conda environment (name: ${CONDA_ENV_NAME}) and its Python executable.\n"
-              "You can specify it directly with -DPYTHON_EXE_PATH=<path>\n"
+              "You can specify it with -DPYTHON_EXE_PATH=<path> or at runtime via RELION_PYTHON_EXECUTABLE\n"
       )
     endif()
   else (CONDA_EXECUTABLE)
-    message(WARNING "Could NOT find Conda executable...")
+    message(
+            WARNING
+            "Could NOT find Conda executable...\n"
+            "You can specify the Python executable with -DPYTHON_EXE_PATH=<path> or at runtime via RELION_PYTHON_EXECUTABLE\n"
+    )
   endif()
 endif ()
 
-set(TORCH_HOME_PATH "" CACHE PATH "Path to Torch home directory for storage of trained models.")
+if(PYTHON_EXE_PATH STREQUAL "")
+  message(STATUS "Using Python executable: <from RELION_PYTHON_EXECUTABLE or PATH at runtime>")
+else()
+  message(STATUS "Using Python executable: ${PYTHON_EXE_PATH}")
+endif()
 
-if(NOT TORCH_HOME_PATH STREQUAL "" AND NOT EXISTS "${TORCH_HOME_PATH}")
-  message(WARNING "Provided path to the Torch home directory does not exist: ${TORCH_HOME_PATH}")
+set(TORCH_HOME_PATH "$ENV{TORCH_HOME}" CACHE PATH "Path to Torch home directory for storage of trained models.")
+
+if(NOT TORCH_HOME_PATH STREQUAL "" AND NOT IS_DIRECTORY "${TORCH_HOME_PATH}")
+  message(WARNING "Provided path to the Torch home directory does not exist or is not a directory: ${TORCH_HOME_PATH}")
   set(TORCH_HOME_PATH "")
-endif ()
+endif()
 
-message(STATUS "Using Python executable: ${PYTHON_EXE_PATH}")
-
-if (NOT PYTHON_EXE_PATH STREQUAL "")
-  message(STATUS "Will try to find Torch home directory...")
-
-  if (TORCH_HOME_PATH STREQUAL "")
-    execute_process(
-            COMMAND ${PYTHON_EXE_PATH} -c "import torch; print(torch.hub._get_torch_home())"
-            OUTPUT_VARIABLE TORCH_HOME_PATH_OUTPUT
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            RESULT_VARIABLE PYTHON_RESULT
-    )
-    if(EXISTS "${TORCH_HOME_PATH_OUTPUT}")
-      set(TORCH_HOME_PATH ${TORCH_HOME_PATH_OUTPUT} CACHE PATH "Path to Torch home directory for storage of trained models." FORCE)
-    else ()
-      message(
-              WARNING
-              "Could NOT find Torch home directory for Conda environment (name: ${CONDA_ENV_NAME}).\n"
-              "You can specify it directly with -DTORCH_HOME_PATH=<path>\n"
-      )
-    endif ()
-  endif ()
-endif ()
-
-message(STATUS "Using Torch home: ${TORCH_HOME_PATH}")
+if(TORCH_HOME_PATH STREQUAL "")
+  message(STATUS "Using Torch home: <default> (set TORCH_HOME at runtime or pass -DTORCH_HOME_PATH=<path>)")
+else()
+  message(STATUS "Using Torch home: ${TORCH_HOME_PATH}")
+endif()

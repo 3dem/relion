@@ -1,4 +1,4 @@
-#!/public/EM/anaconda3/envs/relion-5.0/bin/python
+#!/usr/bin/env python3
 
 import argparse
 import math

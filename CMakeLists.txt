@@ -553,38 +553,52 @@ endif(JPEG_FOUND)
 set(CONDA_ENV_NAME "relion-5.1" CACHE STRING "The Conda environment name")
 include(${CMAKE_SOURCE_DIR}/cmake/FindCondaPython.cmake)
 
-list(APPEND RELION_PYTHON_WRAPPERS
-        python_classranker
-        python_blush
-        python_dynamight
-        python_topaz
-        python_modelangelo
-        python_fetch_weights
-	python_tomo_import
-	python_tomo_exclude_tilt_images
-	python_tomo_align_tilt_series
-	python_tomo_view
-	python_tomo_pick
-	python_tomo_get_particle_poses
-	python_tomo_denoise
-	filament_selection
-	python_trace_amyloids
-	schemegui
-)
-
-foreach (SCRIPT_FILE ${RELION_PYTHON_WRAPPERS})
+# Generate a Python launcher wrapper from scripts/python_wrapper.in.
+# Note: in CODE mode, TARGET is embedded inside bash double quotes, so avoid unescaped ", `, or $var.
+function(relion_add_python_wrapper WRAPPER_NAME MODE TARGET)
+    if(MODE STREQUAL "CODE")
+        set(PYTHON_WRAPPER_RUN "\"$python_exe\" -c \"${TARGET}\" \"$@\"")
+    elseif(MODE STREQUAL "SCRIPT")
+        set(PYTHON_WRAPPER_RUN "script_dir=\"$(dirname \"$(readlink -f \"$0\")\")\"\n\"$python_exe\" \"$script_dir/${TARGET}\" \"$@\"")
+    else()
+        message(FATAL_ERROR "relion_add_python_wrapper: invalid mode '${MODE}' (expected CODE or SCRIPT)")
+    endif()
     configure_file(
-            ${CMAKE_SOURCE_DIR}/scripts/${SCRIPT_FILE}.in
-            ${CMAKE_BINARY_DIR}/bin/relion_${SCRIPT_FILE}
-            @ONLY
+        ${CMAKE_SOURCE_DIR}/scripts/python_wrapper.in
+        ${CMAKE_BINARY_DIR}/bin/relion_${WRAPPER_NAME}
+        @ONLY
     )
-endforeach()
+endfunction()
+
+relion_add_python_wrapper(python_classranker              CODE   "from relion_classranker import main; exit(main())")
+relion_add_python_wrapper(python_blush                    CODE   "from relion_blush import main; exit(main())")
+relion_add_python_wrapper(python_dynamight                CODE   "from dynamight import cli; exit(cli())")
+relion_add_python_wrapper(python_topaz                    CODE   "import re, sys; from topaz.main import main; sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0]); sys.exit(main())")
+relion_add_python_wrapper(python_modelangelo              CODE   "from model_angelo.__main__ import main; exit(main())")
+relion_add_python_wrapper(python_tomo_import              CODE   "from tomography_python_programs.import_tilt_series import cli; exit(cli())")
+relion_add_python_wrapper(python_tomo_exclude_tilt_images CODE   "from tomography_python_programs.exclude_tilt_images import cli; exit(cli())")
+relion_add_python_wrapper(python_tomo_align_tilt_series   CODE   "from tomography_python_programs.align_tilt_series import cli; exit(cli())")
+relion_add_python_wrapper(python_tomo_view                CODE   "from tomography_python_programs.view import cli; exit(cli())")
+relion_add_python_wrapper(python_tomo_pick                CODE   "from tomography_python_programs.pick import cli; exit(cli())")
+relion_add_python_wrapper(python_tomo_get_particle_poses  CODE   "from tomography_python_programs.get_particle_poses import cli; exit(cli())")
+relion_add_python_wrapper(python_tomo_denoise             CODE   "from tomography_python_programs.denoise import cli; exit(cli())")
+relion_add_python_wrapper(python_trace_amyloids           SCRIPT "relion_trace_amyloids.py")
+relion_add_python_wrapper(filament_selection              SCRIPT "relion_filament_selection.py")
+relion_add_python_wrapper(schemegui                       SCRIPT "relion_schemegui.py")
+
+configure_file(
+    ${CMAKE_SOURCE_DIR}/scripts/python_fetch_weights.in
+    ${CMAKE_BINARY_DIR}/bin/relion_python_fetch_weights
+    @ONLY
+)
 
 # Python scripts that the wrappers above execute. These are copied at configure time
 # (not by the `copy_scripts` target, which only runs during `make`), so that the wrappers,
 # and in particular `relion_python_fetch_weights` below, work before anything is compiled.
 # configure_file also makes cmake re-run (and re-copy) when the source script changes.
 list(APPEND RELION_PYTHON_SCRIPTS
+	filament_selection.py
+	schemegui.py
 	trace_amyloids.py
 )
 
