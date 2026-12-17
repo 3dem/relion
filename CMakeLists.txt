@@ -181,18 +181,35 @@ endif()
 
 if(CUDA)
     # -----------------------------------------------------------------------------CUDA--
+    if(CMAKE_CUDA_COMPILER OR NOT "$ENV{CUDACXX}" STREQUAL "")
+        # Respect user-supplied compiler (via -DCMAKE_CUDA_COMPILER or CUDACXX) and let
+        # FindCUDAToolkit derive the matching toolkit from CMAKE_CUDA_COMPILER_TOOLKIT_ROOT.
+        enable_language(CUDA)
+    endif()
     FIND_PACKAGE(CUDAToolkit)
 
     if((CUDAToolkit_FOUND) AND ("${CUDAToolkit_VERSION}" VERSION_GREATER_EQUAL "10.0"))
 	    message(STATUS "CUDAToolkit discovered CUDA " ${CUDAToolkit_VERSION} " at " ${CUDAToolkit_BIN_DIR})
         set(CMAKE_CUDA_STANDARD 17)
 
-        # Very puzzling but `CUDAToolkit` package and `enable_language(CUDA)` use
-        # different methods to find `nvcc`. The latter does NOT respect `PATH` (`which nvcc`) and
-        # can pick up /usr/bin/nvcc. We can override this by setting `CMAKE_CUDA_COMPILER`.
-        # Another useful variable is `CMAKE_CUDA_HOST_COMPILER`.
-        set(CMAKE_CUDA_COMPILER "${CUDAToolkit_BIN_DIR}/nvcc" CACHE FILEPATH "Path to the CUDA compiler (nvcc)")
-        enable_language(CUDA)
+        if(NOT CMAKE_CUDA_COMPILER_LOADED)
+            # Very puzzling but `CUDAToolkit` package and `enable_language(CUDA)` use
+            # different methods to find `nvcc`. The latter does NOT respect `PATH` (`which nvcc`) and
+            # can pick up /usr/bin/nvcc. We can override this by setting `CMAKE_CUDA_COMPILER`.
+            # Another useful variable is `CMAKE_CUDA_HOST_COMPILER`.
+            # Dereference symlinks (e.g. conda-forge's targets/<arch>/bin/nvcc -> ../../../bin/nvcc)
+            # because nvcc locates nvcc.profile relative to argv[0] without resolving symlinks.
+            if(EXISTS "${CUDAToolkit_BIN_DIR}/nvcc${CMAKE_EXECUTABLE_SUFFIX}")
+                file(REAL_PATH "${CUDAToolkit_BIN_DIR}/nvcc${CMAKE_EXECUTABLE_SUFFIX}" _relion_nvcc)
+            elseif(EXISTS "${CUDAToolkit_NVCC_EXECUTABLE}")
+                set(_relion_nvcc "${CUDAToolkit_NVCC_EXECUTABLE}")
+            endif()
+            if(_relion_nvcc)
+                set(CMAKE_CUDA_COMPILER "${_relion_nvcc}" CACHE FILEPATH "Path to the CUDA compiler (nvcc)" FORCE)
+                unset(_relion_nvcc)
+            endif()
+            enable_language(CUDA)
+        endif()
 
         # "-arch=sm_XX" alone is equal to "-arch=compute_XX -code=compute_XX,sm_XX"
         # compute_XX generates PTX; thus GPUs newer than XX can also use the binary.

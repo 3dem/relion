@@ -238,7 +238,7 @@ if(GUI)
 	endif()
 endif(GUI)
 
-if (CUDAToolkit_FOUND)
+if (CUDA AND CUDAToolkit_FOUND)
 	file(GLOB REL_CUDA_SRC "${CMAKE_SOURCE_DIR}/src/acc/cuda/*.cu" "${CMAKE_SOURCE_DIR}/src/acc/cuda/cuda_kernels/*.cu" )
 	add_library(relion_gpu_util ${REL_CUDA_SRC})
 
