@@ -392,6 +392,19 @@ if(BUILD_OWN_TBB)
 	add_dependencies(relion_lib OWN_TBB)
 endif()
 
+# With GCC LTO (-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON) and a static relion_lib, many programs fail
+# to link when only the needed members of the archive are pulled in.
+# There have been multiple issues causing this in GCC versions < 14 and binutils versions < 2.44
+# Linking with `--whole-archive` avoids this; LTO still removes code the program does not use.
+# Basically, this is a workaround for several GCC/binutils issues in versions still commonly encountered
+# in the wild.
+set(RELION_LIB_LINK relion_lib)
+if(NOT BUILD_SHARED_LIBS AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   (CMAKE_INTERPROCEDURAL_OPTIMIZATION OR CMAKE_CXX_FLAGS MATCHES "(^|[ \t])-flto(=[^ \t]*)?([ \t]|$)"))
+	set(RELION_LIB_LINK -Wl,--whole-archive relion_lib -Wl,--no-whole-archive)
+	message(STATUS "LTO with static relion_lib: linking programs with --whole-archive")
+endif()
+
 foreach (_target ${RELION_TARGETS})
 	GET_FILENAME_COMPONENT(_target "relion_${_target}" NAME_WE)  #specify target name WE=WithoutExtension
 
@@ -406,9 +419,9 @@ foreach (_target ${RELION_TARGETS})
  	add_dependencies(${_target} relion_lib)
 
 	if(NOT MKLFFT)
-		target_link_libraries(${_target} PUBLIC relion_lib ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
+		target_link_libraries(${_target} PUBLIC ${RELION_LIB_LINK} ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
 	else()
-		target_link_libraries(${_target} PUBLIC relion_lib ${FFTW_LIBRARIES} ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
+		target_link_libraries(${_target} PUBLIC ${RELION_LIB_LINK} ${FFTW_LIBRARIES} ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
 	endif(NOT MKLFFT)
 
 	if(SYCL)
@@ -455,7 +468,7 @@ foreach (_target ${RELION_JAZ_SPA_TARGETS})
 	add_executable(${_target} ${CMAKE_SOURCE_DIR}/src/jaz/single_particle/apps/${_target}.cpp)
  	add_dependencies(${_target} relion_lib)
 	set_target_properties(${_target} PROPERTIES PREFIX "relion_")
-	target_link_libraries(${_target} PUBLIC relion_lib ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
+	target_link_libraries(${_target} PUBLIC ${RELION_LIB_LINK} ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
 	set_target_properties(${_target} PROPERTIES CXX_EXTENSIONS OFF	)
 
 	if(SYCL)
@@ -475,7 +488,7 @@ foreach (_target ${RELION_JAZ_TOMO_TARGETS})
 	add_executable(${_target} ${CMAKE_SOURCE_DIR}/src/jaz/tomography/apps/${_target}.cpp)
  	add_dependencies(${_target} relion_lib)
 	set_target_properties(${_target} PROPERTIES PREFIX "relion_tomo_")
-	target_link_libraries(${_target} PUBLIC relion_lib ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
+	target_link_libraries(${_target} PUBLIC ${RELION_LIB_LINK} ${EXTRA_LIBS} ${MPI_LIBRARIES} ${CMAKE_DL_LIBS})
 	set_target_properties(${_target} PROPERTIES CXX_EXTENSIONS OFF	)
 
 	if(SYCL)

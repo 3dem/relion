@@ -7001,7 +7001,7 @@ void MlOptimiser::precalculateShiftedImagesCtfsAndInvSigma2s(bool do_also_unmask
 #ifdef DEBUG_HELICAL_ORIENTATIONAL_SEARCH
                         std::cerr << "Helical xyz shift = (" << xshift << ", " << yshift << ", " << zshift << ")" << std::endl;
 #endif
-                        transformCartesianAndHelicalCoords(xshift, yshift, zshift, xshift, yshift, zshift, rot_deg, tilt_deg, psi_deg, mymodel.data_dim, HELICAL_TO_CART_COORDS);
+                        transformCartesianAndHelicalCoords(xshift, yshift, zshift, xshift, yshift, zshift, rot_deg, tilt_deg, psi_deg, ((mymodel.data_dim == 3 || mydata.is_tomo) ? 3 : 2), HELICAL_TO_CART_COORDS);
 #ifdef DEBUG_HELICAL_ORIENTATIONAL_SEARCH
                         std::cerr << "Cartesian xyz shift = (" << xshift << ", " << yshift << ", " << zshift << ")" << std::endl;
 #endif
@@ -7391,7 +7391,7 @@ void MlOptimiser::getAllSquaredDifferences(long int part_id, int ibody,
                                                                 xshift, yshift, zshift,
                                                                 xshift, yshift, zshift,
                                                                 rot_deg, tilt_deg, psi_deg,
-                                                                mymodel.data_dim,
+                                                                ((mymodel.data_dim == 3 || mydata.is_tomo) ? 3 : 2),
                                                                 HELICAL_TO_CART_COORDS);
                                                 }
 
@@ -7951,7 +7951,7 @@ void MlOptimiser::convertAllSquaredDifferencesToWeights(long int part_id, int ib
                             RFLOAT rot_deg = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_ROT);
                             RFLOAT tilt_deg = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_TILT);
                             RFLOAT psi_deg = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI);
-                            transformCartesianAndHelicalCoords(myprior_x, myprior_y, myprior_z, myprior_x, myprior_y, myprior_z, rot_deg, tilt_deg, psi_deg, mymodel.data_dim, CART_TO_HELICAL_COORDS);
+                            transformCartesianAndHelicalCoords(myprior_x, myprior_y, myprior_z, myprior_x, myprior_y, myprior_z, rot_deg, tilt_deg, psi_deg, ((mymodel.data_dim == 3 || mydata.is_tomo) ? 3 : 2), CART_TO_HELICAL_COORDS);
                         }
                         // (For helical refinement) Now offset, old_offset, sampling.translations and myprior are all in helical coordinates
 
@@ -8598,7 +8598,7 @@ void MlOptimiser::storeWeightedSums(long int part_id, int ibody,
                                                                 xshift, yshift, zshift,
                                                                 xshift, yshift, zshift,
                                                                 rot_deg, tilt_deg, psi_deg,
-                                                                mymodel.data_dim,
+                                                                ((mymodel.data_dim == 3 || mydata.is_tomo) ? 3 : 2),
                                                                 HELICAL_TO_CART_COORDS);
                                                 }
 
@@ -8696,7 +8696,7 @@ void MlOptimiser::storeWeightedSums(long int part_id, int ibody,
                                                 RFLOAT rot_deg = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_ROT);
                                                 RFLOAT tilt_deg = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_TILT);
                                                 RFLOAT psi_deg = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI);
-                                                transformCartesianAndHelicalCoords(myprior_x, myprior_y, myprior_z, myprior_x, myprior_y, myprior_z, rot_deg, tilt_deg, psi_deg, mymodel.data_dim, CART_TO_HELICAL_COORDS);
+                                                transformCartesianAndHelicalCoords(myprior_x, myprior_y, myprior_z, myprior_x, myprior_y, myprior_z, rot_deg, tilt_deg, psi_deg, ((mymodel.data_dim == 3 || mydata.is_tomo) ? 3 : 2), CART_TO_HELICAL_COORDS);
                                             }
 
                                             if ( (!do_helical_refine) || (ignore_helical_symmetry) )
