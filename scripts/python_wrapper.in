@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+
+print_error() {
+echo "
+---------------------------------- PYTHON ERROR ---------------------------------
+   Has RELION been provided a Python interpreter with the correct environment?
+   The interpreter can be passed to RELION either:
+     - at runtime via the environment variable RELION_PYTHON_EXECUTABLE, or
+     - during CMake configuration using -DPYTHON_EXE_PATH=<path/to/python>.
+   NOTE: For some modules TORCH_HOME can be set (at runtime via TORCH_HOME or
+     during CMake configuration via -DTORCH_HOME_PATH=<path>) to locate
+     pretrained model weights.
+---------------------------------------------------------------------------------
+
+  Using python executable: ${1:-<not found>}
+  Using TORCH_HOME: ${2:-<default>}
+"
+}
+
+# Build-time defaults (python_executable line is parsed by external tools e.g. CCP-EM Pipeliner)
+python_executable="@PYTHON_EXE_PATH@"
+torch_home="@TORCH_HOME_PATH@"
+
+# Resolve TORCH_HOME: user environment > accessible build-time default > PyTorch default
+if [ -z "${TORCH_HOME:-}" ] && [ -n "$torch_home" ] && [ -d "$torch_home" ] && [ -r "$torch_home" ] && [ -x "$torch_home" ]; then
+    export TORCH_HOME="$torch_home"
+fi
+
+# Resolve Python executable: RELION_PYTHON_EXECUTABLE > build-time default > PATH
+if [ -n "${RELION_PYTHON_EXECUTABLE:-}" ]; then
+    python_exe="$(command -v -- "$RELION_PYTHON_EXECUTABLE" 2>/dev/null || true)"
+    if [ -z "$python_exe" ] || [ ! -f "$python_exe" ] || [ ! -x "$python_exe" ]; then
+        print_error "$RELION_PYTHON_EXECUTABLE" "${TORCH_HOME:-}"
+        exit 1
+    fi
+elif [ -n "$python_executable" ] && [ -f "$python_executable" ] && [ -x "$python_executable" ]; then
+    python_exe="$python_executable"
+else
+    python_exe="$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)"
+    if [ -z "$python_exe" ]; then
+        print_error "$python_executable" "${TORCH_HOME:-}"
+        exit 1
+    fi
+fi
+
+# Run the Python command with forwarded arguments
+@PYTHON_WRAPPER_RUN@
+
+# Check the return status of the python command
+status=$?
+if [ $status -ne 0 ]; then
+    print_error "$python_exe" "${TORCH_HOME:-}"
+    exit $status
+fi
+
+exit 0
