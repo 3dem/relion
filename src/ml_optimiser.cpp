@@ -43,6 +43,9 @@
 #include "src/macros.h"
 #include "src/error.h"
 #include "src/ml_optimiser.h"
+#if defined(_CUDA_ENABLED) || defined(_HIP_ENABLED)
+#include "src/acc/gpu_alloc_limit.h"
+#endif
 #ifdef _CUDA_ENABLED
     #include "src/acc/cuda/cuda_ml_optimiser.h"
     #ifdef CUDA_PROFILING
@@ -3638,6 +3641,8 @@ void MlOptimiser::expectation()
             }
             else
                 allocationSize = free - required_free;
+
+            allocationSize = relionCapGpuAllocation(allocationSize, ((MlDeviceBundle*)accDataBundles[i])->device_id);
 
             if (allocationSize < 200000000)
                 printf("WARNING: The available space on the GPU after initialization (%zu MB) might be insufficient for the expectation step.\n", allocationSize/1000000);
