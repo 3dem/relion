@@ -995,7 +995,7 @@ void runBackProjectKernel(
 			else
 #ifdef _CUDA_ENABLED
 			    if(ctf_premultiplied)
-					cuda_kernel_backproject3D<false, true><<<imageCount,BP_REF3D_BLOCK_SIZE,0,optStream>>>(
+					cuda_kernel_backproject3D<false, true><<<dim3(imageCount,cudaPixelParts(imageCount,(unsigned long)imgX*imgY*imgZ,BP_REF3D_BLOCK_SIZE)),BP_REF3D_BLOCK_SIZE,0,optStream>>>(
 						d_img_real, d_img_imag,
 						trans_x, trans_y, trans_z,
 						d_weights, d_Minvsigma2s, d_ctfs,
@@ -1005,7 +1005,7 @@ void runBackProjectKernel(
 						imgX, imgY, imgZ, imgX*imgY*imgZ,
 						BP.mdlX, BP.mdlY, BP.mdlInitY, 	BP.mdlInitZ);
 			    else
-					cuda_kernel_backproject3D<false, false><<<imageCount,BP_REF3D_BLOCK_SIZE,0,optStream>>>(
+					cuda_kernel_backproject3D<false, false><<<dim3(imageCount,cudaPixelParts(imageCount,(unsigned long)imgX*imgY*imgZ,BP_REF3D_BLOCK_SIZE)),BP_REF3D_BLOCK_SIZE,0,optStream>>>(
 						d_img_real, d_img_imag,
 						trans_x, trans_y, trans_z,
 						d_weights, d_Minvsigma2s, d_ctfs,
@@ -1152,7 +1152,8 @@ void runDiff2KernelCoarse(
 		long unsigned image_size,
 		deviceStream_t stream,
 		bool do_CC,
-		bool data_is_3D)
+		bool data_is_3D,
+		unsigned long pixel_parts)
 {
 	const long unsigned blocks3D = (data_is_3D? D2C_BLOCK_SIZE_DATA3D : D2C_BLOCK_SIZE_REF3D);
 
@@ -1252,7 +1253,8 @@ void runDiff2KernelCoarse(
 				CRITICAL(ERR_TRANSLIM);
 #endif
 
-			long unsigned rest = orientation_num % blocks3D;
+			const long unsigned eulers_per_block = data_is_3D ? D2C_EULERS_PER_BLOCK_DATA3D : D2C_EULERS_PER_BLOCK_REF3D;
+			long unsigned rest = orientation_num % eulers_per_block;
 			long unsigned even_orientation_num = orientation_num - rest;
 // TODO - find a more compact way to represent these combinations resulting in
 // a single call to diff2_course?
@@ -1275,7 +1277,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D, D2C_EULERS_PER_BLOCK_REF3D, 4>(
 							even_orientation_num/(unsigned long)D2C_EULERS_PER_BLOCK_REF3D,
@@ -1291,7 +1294,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 
 				if (rest != 0)
@@ -1311,7 +1315,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D, 1, 4>(
 							rest,
@@ -1327,7 +1332,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 			}
 			else if (translation_num <= blocks3D*2)
@@ -1349,7 +1355,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D*2, D2C_EULERS_PER_BLOCK_REF3D, 4>(
 							even_orientation_num/(unsigned long)D2C_EULERS_PER_BLOCK_REF3D,
@@ -1365,7 +1372,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 
 				}
 
@@ -1386,7 +1394,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D*2, 1, 4>(
 							rest,
@@ -1402,7 +1411,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 			}
 			else if (translation_num <= blocks3D*4)
@@ -1424,7 +1434,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D*4, D2C_EULERS_PER_BLOCK_REF3D, 4>(
 							even_orientation_num/(unsigned long)D2C_EULERS_PER_BLOCK_REF3D,
@@ -1440,7 +1451,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 
 				if (rest != 0)
@@ -1460,7 +1472,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D*4, 1, 4>(
 							rest,
@@ -1476,7 +1489,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 			}
 #ifndef ACC_DOUBLE_PRECISION
@@ -1499,7 +1513,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D*8, D2C_EULERS_PER_BLOCK_REF3D, 4>(
 							even_orientation_num/(unsigned long)D2C_EULERS_PER_BLOCK_REF3D,
@@ -1515,7 +1530,8 @@ void runDiff2KernelCoarse(
 							diff2s,
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 
 				if (rest != 0)
@@ -1535,7 +1551,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 					else
 						AccUtilities::diff2_coarse<true,false, D2C_BLOCK_SIZE_REF3D*8, 1, 4>(
 							rest,
@@ -1551,7 +1568,8 @@ void runDiff2KernelCoarse(
 							&diff2s[translation_num*even_orientation_num],
 							translation_num,
 							image_size,
-							stream);
+							stream,
+							pixel_parts);
 				}
 			}
 #endif

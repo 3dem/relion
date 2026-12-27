@@ -1166,6 +1166,30 @@ void getAllSquaredDifferencesCoarse(
 
     unsigned long image_size = op.local_Minvsigma2.nzyxdim;
 
+#ifdef _CUDA_ENABLED
+	// A search over few orientations fills the GPU only if several blocks share an image. The totals over all images are then
+	// kept in double precision, because the order in which the blocks add their parts is not fixed.
+	unsigned long nr_blocks = 0;
+	for (int exp_iclass = sp.iclass_min; exp_iclass <= sp.iclass_max; exp_iclass++)
+	{
+		const unsigned long nr_orients = projectorPlans[exp_iclass*sp.nr_images + 0].orientation_num;
+		nr_blocks = std::max(nr_blocks, nr_orients / D2C_EULERS_PER_BLOCK_REF3D + nr_orients % D2C_EULERS_PER_BLOCK_REF3D);
+	}
+	const unsigned long pixel_parts = (do_CC || accMLO->dataIs3D || baseMLO->mymodel.ref_dim != 3) ? 1 :
+			cudaPixelParts(nr_blocks, image_size, D2C_BLOCK_SIZE_REF3D);
+	const bool do_totals = pixel_parts > 1;
+	AccPtr<XFLOAT> image_diff2s = ptrFactory.make<XFLOAT>(do_totals ? allWeights_size : 1);
+	AccPtr<double> totals = ptrFactory.make<double>(do_totals ? allWeights_size : 1);
+	if (do_totals)
+	{
+		image_diff2s.accAlloc();
+		totals.accAlloc();
+		DEBUG_HANDLE_ERROR(cudaMemsetAsync(~totals, 0, allWeights_size*sizeof(double), totals.getStream()));
+	}
+#else
+	const unsigned long pixel_parts = 1;
+#endif
+
 	// here we introduce offsets for the trans_ and img_ in an array as it is more efficient to
 	// copy one big array to/from GPU rather than four small arrays
 	size_t trans_x_offset = 0*(size_t)translation_num;
@@ -1326,6 +1350,15 @@ void getAllSquaredDifferencesCoarse(
 						op.local_Minvsigma2.zdim,
 						op.local_Minvsigma2.xdim-1);
 
+				XFLOAT *diff2s = &(~allWeights)[allWeights_pos];
+#ifdef _CUDA_ENABLED
+				const unsigned long nr_poses = projectorPlans[iclass*sp.nr_images + img_id].orientation_num*translation_num;
+				if (do_totals)
+				{
+					diff2s = &(~image_diff2s)[allWeights_pos];
+					DEBUG_HANDLE_ERROR(cudaMemsetAsync(diff2s, 0, nr_poses*sizeof(XFLOAT), accMLO->classStreams[iclass]));
+				}
+#endif
                 runDiff2KernelCoarse(
 						projKernel,
 						&(~trans_xyz)[trans_x_offset], //~trans_x,
@@ -1335,14 +1368,26 @@ void getAllSquaredDifferencesCoarse(
 						&(~Fimg_)[img_re_offset], //~Fimg_real,
 						&(~Fimg_)[img_im_offset], //~Fimg_imag,
 						~projectorPlans[iclass*sp.nr_images + img_id].eulers,
-						&(~allWeights)[allWeights_pos],
+						diff2s,
 						(XFLOAT) op.local_sqrtXi2[img_id],
 						projectorPlans[iclass*sp.nr_images + img_id].orientation_num,
 						translation_num,
 						image_size,
 						accMLO->classStreams[iclass],
 						do_CC,
-						accMLO->dataIs3D);
+						accMLO->dataIs3D,
+						pixel_parts);
+#ifdef _CUDA_ENABLED
+				if (do_totals)
+				{
+					const int nr_add_blocks = (nr_poses + BLOCK_SIZE - 1) / BLOCK_SIZE;
+					cuda_kernel_add_to_totals<<<nr_add_blocks,BLOCK_SIZE,0,accMLO->classStreams[iclass]>>>(
+						&(~totals)[allWeights_pos], diff2s, nr_poses);
+					if (img_id == sp.nr_images - 1)
+						cuda_kernel_totals_to_diff2s<<<nr_add_blocks,BLOCK_SIZE,0,accMLO->classStreams[iclass]>>>(
+							&(~totals)[allWeights_pos], &(~allWeights)[allWeights_pos], nr_poses);
+				}
+#endif
 #if !defined(_SYCL_ENABLED) || defined(USE_ONEDPL)
 				if (img_id == sp.nr_images - 1)
                     mapAllWeightsToMweights(

@@ -255,7 +255,8 @@ void runDiff2KernelCoarse(
 		unsigned long image_size,
 		deviceStream_t stream,
 		bool do_CC,
-		bool data_is_3D);
+		bool data_is_3D,
+		unsigned long pixel_parts = 1);
 
 void runDiff2KernelFine(
 		AccProjectorKernel &projector,

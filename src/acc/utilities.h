@@ -968,7 +968,7 @@ void kernel_wavg(
 #ifdef _CUDA_ENABLED
 //We only want as many blocks as there are chunks of orientations to be treated
 	//within the same block (this is done to reduce memory loads in the kernel).
-	dim3 block_dim = orientation_num;//ceil((float)orientation_num/(float)REF_GROUP_SIZE);
+	dim3 block_dim(orientation_num, cudaPixelParts(orientation_num, image_size, block_sz));
 
 	cuda_kernel_wavg<REFCTF,REF3D,DATA3D,block_sz><<<block_dim,block_sz,(3*block_sz+9)*sizeof(XFLOAT),stream>>>(
 		g_eulers,
@@ -1095,12 +1095,13 @@ void diff2_coarse(
 		XFLOAT *g_diff2s,
 		unsigned long translation_num,
 		unsigned long image_size,
-		deviceStream_t stream
+		deviceStream_t stream,
+		unsigned long pixel_parts = 1 // CUDA only: the number of blocks that share an image
 		)
 {
 #ifdef _CUDA_ENABLED
 	cuda_kernel_diff2_coarse<REF3D, DATA3D, block_sz, eulers_per_block, prefetch_fraction>
-		<<<grid_size,block_size,0,stream>>>(
+		<<<dim3(grid_size,pixel_parts),block_size,0,stream>>>(
 			g_eulers,
 			trans_x,
 			trans_y,

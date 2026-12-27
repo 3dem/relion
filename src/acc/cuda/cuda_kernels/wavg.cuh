@@ -48,7 +48,11 @@ __global__ void cuda_kernel_wavg(
 		s_eulers[tid] = g_eulers[bid*9+tid];
 	__syncthreads();
 
-	for (unsigned pass = 0; pass < pass_num; pass++) // finish a reference proj in each block
+	// Blocks with the same blockIdx.x share an orientation; each goes through its part of the pixels
+	const unsigned part_size = (pass_num + gridDim.y - 1) / gridDim.y;
+	const unsigned last_pass = min(pass_num, (blockIdx.y + 1) * part_size);
+
+	for (unsigned pass = blockIdx.y * part_size; pass < last_pass; pass++)
 	{
 		s_wdiff2s_parts[tid] = 0.0f;
 		s_sumXA[tid] = 0.0f;

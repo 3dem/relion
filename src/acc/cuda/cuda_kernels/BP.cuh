@@ -222,7 +222,11 @@ __global__ void cuda_kernel_backproject3D(
 	else
 		pixel_pass_num = (ceilf((float)img_xyz/(float)BP_REF3D_BLOCK_SIZE));
 
-	for (unsigned pass = 0; pass < pixel_pass_num; pass++)
+	// Blocks with the same blockIdx.x share an orientation; each goes through its part of the pixels
+	const unsigned part_size = (pixel_pass_num + gridDim.y - 1) / gridDim.y;
+	const unsigned last_pass = min((unsigned) pixel_pass_num, (blockIdx.y + 1) * part_size);
+
+	for (unsigned pass = blockIdx.y * part_size; pass < last_pass; pass++)
     {
 		unsigned pixel(0);
 		if(DATA3D)
