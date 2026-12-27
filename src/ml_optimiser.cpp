@@ -9342,8 +9342,18 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
         RFLOAT acc_trans_class = 0.;
         // Particles are already in random order, so just move from 0 to n_trials
         long int sum_nr_images = 0;
-        for (long int part_id_sorted = my_first_part_id, metadata_offset = 0; part_id_sorted <= my_last_part_id; part_id_sorted++, metadata_offset++)
+
+        // The particles do not depend on each other, and each draws from its own random stream, so they are
+        // done on nr_threads threads. Each particle keeps its own results, which are added up in the order
+        // of the particles after the loop: the numbers are those of a serial loop, whatever the threads.
+        std::vector<RFLOAT> part_ang_error(nr_particles, 0.), part_sh_error(nr_particles, 0.);
+        std::vector<std::vector<std::pair<int, RFLOAT> > > part_orientability(nr_particles);
+        RelionError *loopException = NULL;
+        #pragma omp parallel for num_threads(nr_threads) schedule(dynamic)
+        for (long int metadata_offset = 0; metadata_offset < nr_particles; metadata_offset++)
+        try
         {
+            long int part_id_sorted = my_first_part_id + metadata_offset;
 
             std::vector<MultidimArray<RFLOAT> > Fctfs;
             long int part_id = mydata.sorted_idx[part_id_sorted];
@@ -9462,6 +9472,28 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                 } // end for img_id
             } // end if do_ctf
 
+            // The projection of the reference in the particle's own orientation is the same in every trial
+            // below: calculate it once for each image
+            std::vector<MultidimArray<Complex > > F1s(mydata.numberOfImagesInParticle(part_id));
+            for (int img_id = 0; img_id < mydata.numberOfImagesInParticle(part_id); img_id++)
+            {
+                Matrix2D<RFLOAT> A1;
+
+                if (mymodel.data_dim == 2)
+                    F1s[img_id].initZeros(current_image_size, current_image_size/ 2 + 1);
+                else
+                    F1s[img_id].initZeros(current_image_size, current_image_size, current_image_size/ 2 + 1);
+
+                Euler_angles2matrix(DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_ROT),
+                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_TILT),
+                                    DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_PSI), A1, false);
+
+                if (mydata.is_tomo) A1 = mydata.getRotationMatrix(part_id, img_id) * A1;
+                A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
+                A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
+                (mymodel.PPref[iclass]).get2DFourierTransform(F1s[img_id], A1);
+            }
+
             // Search 2 times: ang and off
             // Don't estimate rotational accuracies if we're doing do_skip_rotate
             int imode_start = (do_skip_rotate) ? 1 : 0;
@@ -9514,7 +9546,7 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     RandomStream rng(random_seed, RANDOM_ACCURACY, part_id);
 
                     MultidimArray<Complex > F1, F2;
-                    Matrix2D<RFLOAT> A1, A2;
+                    Matrix2D<RFLOAT> A2;
 
                     RFLOAT rot1 = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_ROT);
                     RFLOAT tilt1 = DIRECT_A2D_ELEM(exp_metadata, metadata_offset, METADATA_TILT);
@@ -9528,18 +9560,8 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                     for (int img_id = 0; img_id < mydata.numberOfImagesInParticle(part_id); img_id++)
                     {
 
-                        if (mymodel.data_dim == 2)
-                            F1.initZeros(current_image_size, current_image_size/ 2 + 1);
-                        else
-                            F1.initZeros(current_image_size, current_image_size, current_image_size/ 2 + 1);
-
                         // Get the FT of the first image
-                        Euler_angles2matrix(rot1, tilt1, psi1, A1, false);
-
-                        if (mydata.is_tomo) A1 = mydata.getRotationMatrix(part_id, img_id) * A1;
-                        A1 = mydata.obsModel.applyAnisoMag(A1, optics_group);
-                        A1 = mydata.obsModel.applyScaleDifference(A1, optics_group, mymodel.ori_size, mymodel.pixel_size);
-                        (mymodel.PPref[iclass]).get2DFourierTransform(F1, A1);
+                        F1 = F1s[img_id];
 
                         // Apply the angular or shift error
                         RFLOAT rot2 = rot1;
@@ -9647,20 +9669,43 @@ void MlOptimiser::calculateExpectedAngularErrors(long int my_first_part_id, long
                             int ires = DIRECT_MULTIDIM_ELEM(*myMresol, n);
                             int ires_remapped = ROUND(remap_image_sizes * ires);
                             if (ires > 0 && ires_remapped < XSIZE(mymodel.sigma2_noise[optics_group]))
-                                mymodel.orientability_contrib[iclass](ires_remapped) +=
-                                        norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) );
+                                part_orientability[metadata_offset].push_back(std::make_pair(ires_remapped,
+                                        norm(DIRECT_MULTIDIM_ELEM(F1, n) - DIRECT_MULTIDIM_ELEM(F2, n)) / ( (2 * sigma2_fudge * mymodel.sigma2_noise[optics_group](ires_remapped) ) )));
                         }
                     }
 
                 } // end while my_snr >= pvalue
                 if (imode == 0)
-                    acc_rot_class += ang_error;
+                    part_ang_error[metadata_offset] = ang_error;
                 else if (imode == 1)
-                    acc_trans_class += my_pixel_size * sh_error; // now in Angstroms!
+                    part_sh_error[metadata_offset] = my_pixel_size * sh_error; // now in Angstroms!
             } // end for imode
 
-            progress_bar(nr_particles*iclass + metadata_offset);
+            if (omp_get_thread_num() == 0)
+                progress_bar(nr_particles*iclass + metadata_offset);
         } // end for part_id
+        catch (RelionError XE)
+        {
+            #pragma omp critical
+            if (loopException == NULL)
+                loopException = new RelionError(XE.msg, XE.file, XE.line);
+        }
+        if (loopException != NULL)
+        {
+            RelionError XE(*loopException);
+            delete loopException;
+            throw XE;
+        }
+
+        // Add up what the particles found, in their order
+        for (long int metadata_offset = 0; metadata_offset < nr_particles; metadata_offset++)
+        {
+            acc_rot_class += part_ang_error[metadata_offset];
+            acc_trans_class += part_sh_error[metadata_offset];
+            for (size_t i = 0; i < part_orientability[metadata_offset].size(); i++)
+                mymodel.orientability_contrib[iclass](part_orientability[metadata_offset][i].first) +=
+                        part_orientability[metadata_offset][i].second;
+        }
 
         mymodel.acc_rot[iclass]   = acc_rot_class / (RFLOAT)nr_particles;
         mymodel.acc_trans[iclass] = acc_trans_class / (RFLOAT)nr_particles;
