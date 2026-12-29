@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <vector>
+
 static omp_lock_t global_mutex;
 
 #ifdef _SYCL_ENABLED
@@ -2944,7 +2947,27 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
         int group_id = baseMLO->mydata.getGroupId(op.part_id);
         bool ctf_premultiplied = baseMLO->mydata.obsModel.getCtfPremultiplied(optics_group);
 
-		long unsigned translation_num((sp.itrans_max - sp.itrans_min + 1) * sp.nr_oversampled_trans);
+		// The averaging and backprojection kernels step through all translations for every pixel of every orientation, but
+		// only weights of at least op.significant_weight add to the sums. Leave out the translations that reach it in no
+		// orientation: with 3D translations these are nearly all of them.
+		const long unsigned nr_all_translations((sp.itrans_max - sp.itrans_min + 1) * sp.nr_oversampled_trans);
+		std::vector<long int> kept_itrans(nr_all_translations, -1);
+		for (unsigned long iclass = sp.iclass_min; iclass <= sp.iclass_max; iclass++)
+		{
+			if((baseMLO->mymodel.pdf_class[iclass] == 0.) || (ProjectionData.class_entries[iclass] == 0))
+				continue;
+
+			IndexedDataArray thisClassFinePassWeights(FinePassWeights,FPCMasks[iclass]);
+			for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
+				if (thisClassFinePassWeights.weights[i] >= (XFLOAT) op.significant_weight)
+					kept_itrans[thisClassFinePassWeights.trans_idx[i]] = 0;
+		}
+		long unsigned translation_num = 0;
+		for (long unsigned i = 0; i < nr_all_translations; i++)
+			if (kept_itrans[i] == 0)
+				kept_itrans[i] = translation_num++;
+		if (translation_num == 0) // no significant weight at all: the kernels add nothing, but need one translation
+			kept_itrans[0] = translation_num++;
 
 		size_t trans_x_offset = 0*(size_t)translation_num;
 		size_t trans_y_offset = 1*(size_t)translation_num;
@@ -2963,9 +2986,12 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 			                     TRANSLATIONS
 			======================================================*/
 
-			int j = 0;
 			for (long int itrans = 0; itrans < (sp.itrans_max - sp.itrans_min + 1); itrans++)
 			{
+				const long int *kept = &kept_itrans[itrans * sp.nr_oversampled_trans];
+				if (std::all_of(kept, kept + sp.nr_oversampled_trans, [](long int k) { return k < 0; }))
+					continue;
+
 				//TODO Called multiple time to generate same list, reuse the same list
 				baseMLO->sampling.getTranslationsInPixel(itrans, baseMLO->adaptive_oversampling, my_pixel_size,
 						oversampled_translations_x, oversampled_translations_y, oversampled_translations_z,
@@ -2973,6 +2999,10 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 
 				for (long int iover_trans = 0; iover_trans < oversampled_translations_x.size(); iover_trans++)
 				{
+					const long int j = kept[iover_trans];
+					if (j < 0)
+						continue;
+
 					RFLOAT xshift(0.), yshift(0.), zshift(0.);
 
 					xshift = oversampled_translations_x[iover_trans];
@@ -3008,7 +3038,6 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
                     trans_xyz[trans_x_offset+j] = -2 * PI * xshift / (double)baseMLO->image_full_size[optics_group];
 					trans_xyz[trans_y_offset+j] = -2 * PI * yshift / (double)baseMLO->image_full_size[optics_group];
 					trans_xyz[trans_z_offset+j] = -2 * PI * zshift / (double)baseMLO->image_full_size[optics_group];
-					j ++;
 				}
 			}
 
@@ -3248,8 +3277,11 @@ void storeWeightedSums(OptimisationParamters &op, SamplingParameters &sp,
 					sorted_weights[classPos+i] = std::numeric_limits<XFLOAT>::lowest();
 
 				for (long unsigned i = 0; i < thisClassFinePassWeights.weights.getSize(); i++)
-					sorted_weights[classPos+(thisClassFinePassWeights.rot_idx[i]) * translation_num + thisClassFinePassWeights.trans_idx[i] ]
-									= thisClassFinePassWeights.weights[i];
+				{
+					const long int j = kept_itrans[thisClassFinePassWeights.trans_idx[i]];
+					if (j >= 0)
+						sorted_weights[classPos+(thisClassFinePassWeights.rot_idx[i]) * translation_num + j] = thisClassFinePassWeights.weights[i];
+				}
 
 				classPos+=orientation_num*translation_num;
 				CTOC(accMLO->timer,"pre_wavg_map");
