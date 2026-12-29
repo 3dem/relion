@@ -62,9 +62,13 @@ __global__ void cuda_kernel_diff2_coarse(
 	XFLOAT tz = trans_z[tid%translation_num];
 
 	//Step through data
-	int max_block_pass_pixel( ceilfracf(image_size,block_sz) * block_sz );
+	// Blocks with the same blockIdx.x share their orientations; each goes through its part of the pixels
+	const int pass_num = ceilfracf(image_size,block_sz);
+	const int part_size = (pass_num + (int) gridDim.y - 1) / (int) gridDim.y;
+	const int first_pixel = (int) blockIdx.y * part_size * block_sz;
+	const int last_pixel = min(pass_num, ((int) blockIdx.y + 1) * part_size) * block_sz;
 
-	for (int init_pixel = 0; init_pixel < max_block_pass_pixel; init_pixel += block_sz/prefetch_fraction)
+	for (int init_pixel = first_pixel; init_pixel < last_pixel; init_pixel += block_sz/prefetch_fraction)
 	{
 		__syncthreads();
 
@@ -188,6 +192,24 @@ __global__ void cuda_kernel_diff2_coarse(
 		cuda_atomic_add(&g_diff2s[(blockIdx.x * eulers_per_block + i) * translation_num + tid % translation_num], diff2s[i]);
 }
 
+
+/*
+ * Adds the squared differences of one image to the totals over all images of a particle. The totals are large (hundreds of
+ * thousands) and only their differences matter, so they are kept in double precision.
+ */
+__global__ static void cuda_kernel_add_to_totals(double *g_totals, XFLOAT *g_image_diff2s, unsigned long size)
+{
+	const unsigned long i = blockIdx.x * (unsigned long) blockDim.x + threadIdx.x;
+	if (i < size)
+		g_totals[i] += g_image_diff2s[i];
+}
+
+__global__ static void cuda_kernel_totals_to_diff2s(double *g_totals, XFLOAT *g_diff2s, unsigned long size)
+{
+	const unsigned long i = blockIdx.x * (unsigned long) blockDim.x + threadIdx.x;
+	if (i < size)
+		g_diff2s[i] += g_totals[i];
+}
 
 template<bool REF3D, bool DATA3D, int block_sz, int chunk_sz>
 __global__ void cuda_kernel_diff2_fine(

@@ -152,4 +152,26 @@ static void LaunchHandleError( cudaError_t err, const char *file, int line )
 //The approximate minimum amount of memory each process occupies on a device (in MBs)
 #define GPU_THREAD_MEMORY_OVERHEAD_MB 200
 
+// PIXEL PARTS --------------------------
+// A launch has one block for each orientation (or for a few of them), and a block goes through all pixels of an image. A local
+// search has so few orientations that most of a large GPU stays empty. cudaPixelParts returns over how many blocks to
+// spread the pixels of an image, so that a launch fills about half of the GPU. Kernels read it as gridDim.y.
+static inline unsigned long cudaPixelParts(unsigned long nr_blocks, unsigned long image_size, unsigned long block_sz)
+{
+	static thread_local int known_device = -1;
+	static thread_local unsigned long nr_threads = 0; // that the GPU can hold at once
+	int device = 0, nr_multiprocessors = 0;
+	HANDLE_ERROR(cudaGetDevice(&device));
+	if (device != known_device)
+	{
+		HANDLE_ERROR(cudaDeviceGetAttribute(&nr_multiprocessors, cudaDevAttrMultiProcessorCount, device));
+		nr_threads = 2048ul * nr_multiprocessors;
+		known_device = device;
+	}
+	const unsigned long nr_passes = (image_size + block_sz - 1) / block_sz;
+	const unsigned long parts = nr_blocks == 0 ? 1 : nr_threads / (2 * block_sz * nr_blocks);
+	return parts < 1 ? 1 : (parts < nr_passes ? parts : nr_passes);
+}
+// -------------------------------------
+
 #endif /* CUDA_SETTINGS_H_ */
