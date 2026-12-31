@@ -191,145 +191,196 @@ __global__ void cuda_kernel_diff2_coarse(
 
 template<bool REF3D, bool DATA3D, int block_sz, int chunk_sz>
 __global__ void cuda_kernel_diff2_fine(
-		XFLOAT *g_eulers,
-		XFLOAT *g_imgs_real,
-		XFLOAT *g_imgs_imag,
-		XFLOAT *trans_x,
-		XFLOAT *trans_y,
-		XFLOAT *trans_z,
+		XFLOAT * __restrict__ g_eulers,
+		XFLOAT * __restrict__ g_imgs_real,
+		XFLOAT * __restrict__ g_imgs_imag,
+		XFLOAT * __restrict__ trans_x,
+		XFLOAT * __restrict__ trans_y,
+		XFLOAT * __restrict__ trans_z,
 		AccProjectorKernel projector,
-		XFLOAT *g_corr_img,
-		XFLOAT *g_diff2s,
+		XFLOAT * __restrict__ g_corr_img,
+		XFLOAT * __restrict__ g_diff2s,
 		unsigned image_size,
 		XFLOAT sum_init,
 		unsigned long orientation_num,
 		unsigned long translation_num,
 		unsigned long todo_blocks,
-		unsigned long *d_rot_idx,
-		unsigned long *d_trans_idx,
-		unsigned long *d_job_idx,
-		unsigned long *d_job_num
+		unsigned long * __restrict__ d_rot_idx,
+		unsigned long * __restrict__ d_trans_idx,
+		unsigned long * __restrict__ d_job_idx,
+		unsigned long * __restrict__ d_job_num
 		)
 {
 	unsigned long bid = blockIdx.x;
-	unsigned long tid = threadIdx.x;
+	unsigned tid = threadIdx.x;
 
-//    // Specialize BlockReduce for a 1D block of 128 threads on type XFLOAT
-//    typedef cub::BlockReduce<XFLOAT, 128> BlockReduce;
-//    // Allocate shared memory for BlockReduce
-//    __shared__ typename BlockReduce::TempStorage temp_storage;
+	unsigned trans_num = (unsigned)d_job_num[bid];
+	if (trans_num == 0) return;
 
-	unsigned long pixel;
-	XFLOAT ref_real, ref_imag,
-		shifted_real, shifted_imag,
-		diff_real, diff_imag;
+	constexpr int num_warps = block_sz / 32;
+	__shared__ XFLOAT warp_sums[chunk_sz][num_warps];
+	__shared__ XFLOAT s_tx[chunk_sz];
+	__shared__ XFLOAT s_ty[chunk_sz];
+	__shared__ XFLOAT s_tz[chunk_sz];
 
-	__shared__ XFLOAT s[block_sz*chunk_sz]; //We MAY have to do up to chunk_sz translations in each block
-	__shared__ XFLOAT s_outs[chunk_sz];
-	// inside the padded 2D orientation gri
-//	if( bid < todo_blocks ) // we only need to make
+	unsigned long job_idx = d_job_idx[bid];
+	unsigned long ix = d_rot_idx[job_idx];
+	unsigned long trans_idx_base = d_trans_idx[job_idx];
+
+	if (tid < trans_num)
 	{
-		unsigned trans_num  = (unsigned)d_job_num[bid]; //how many transes we have for this rot
-		for (int itrans=0; itrans<trans_num; itrans++)
+		unsigned long iy = trans_idx_base + tid;
+		s_tx[tid] = __ldg(&trans_x[iy]);
+		s_ty[tid] = __ldg(&trans_y[iy]);
+		if (DATA3D)
+			s_tz[tid] = __ldg(&trans_z[iy]);
+	}
+
+	XFLOAT e0 = __ldg(&g_eulers[ix*9  ]);
+	XFLOAT e1 = __ldg(&g_eulers[ix*9+1]);
+	XFLOAT e2 = DATA3D ? __ldg(&g_eulers[ix*9+2]) : (XFLOAT)0.0;
+	XFLOAT e3 = __ldg(&g_eulers[ix*9+3]);
+	XFLOAT e4 = __ldg(&g_eulers[ix*9+4]);
+	XFLOAT e5 = DATA3D ? __ldg(&g_eulers[ix*9+5]) : (XFLOAT)0.0;
+	XFLOAT e6 = (DATA3D || REF3D) ? __ldg(&g_eulers[ix*9+6]) : (XFLOAT)0.0;
+	XFLOAT e7 = (DATA3D || REF3D) ? __ldg(&g_eulers[ix*9+7]) : (XFLOAT)0.0;
+	XFLOAT e8 = DATA3D ? __ldg(&g_eulers[ix*9+8]) : (XFLOAT)0.0;
+
+	__syncthreads();
+
+	XFLOAT sum[chunk_sz];
+	#pragma unroll
+	for (int itrans = 0; itrans < chunk_sz; itrans++)
+		sum[itrans] = (XFLOAT)0.0;
+
+	unsigned imgX = (unsigned)projector.imgX;
+	int imgY = projector.imgY;
+	unsigned imgXY = imgX * (unsigned)imgY;
+	int imgZ = projector.imgZ;
+	int maxR = projector.maxR;
+
+	auto accumulate_pixel = [&](unsigned pixel, int x, int y, int z) {
+		if (y > maxR)
 		{
-			s[itrans*block_sz+tid] = (XFLOAT)0.0;
+			if (y >= imgY - maxR)
+				y -= imgY;
+			else
+				x = maxR;
 		}
-		// index of comparison
-		unsigned long int ix = d_rot_idx[d_job_idx[bid]];
-		unsigned long int iy;
-		unsigned pass_num(ceilfracf(image_size,block_sz));
 
-		for (unsigned pass = 0; pass < pass_num; pass++) // finish an entire ref image each block
+		XFLOAT ref_real, ref_imag;
+		if (DATA3D)
+			projector.project3Dmodel(x, y, z, e0, e1, e2, e3, e4, e5, e6, e7, e8, ref_real, ref_imag);
+		else if (REF3D)
+			projector.project3Dmodel(x, y, e0, e1, e3, e4, e6, e7, ref_real, ref_imag);
+		else
+			projector.project2Dmodel(x, y, e0, e1, e3, e4, ref_real, ref_imag);
+
+		XFLOAT img_real = __ldg(&g_imgs_real[pixel]);
+		XFLOAT img_imag = __ldg(&g_imgs_imag[pixel]);
+		XFLOAT corr_half = (XFLOAT)0.5 * __ldg(&g_corr_img[pixel]);
+
+		#pragma unroll
+		for (int itrans = 0; itrans < chunk_sz; itrans++)
 		{
-			pixel = (pass * block_sz) + tid;
-
-			if(pixel < image_size)
+			if (itrans < (int)trans_num)
 			{
-				int x,y,z,xy;
-				if(DATA3D)
-				{
-					z =  floorfracf(pixel, projector.imgX*projector.imgY);
-					xy = pixel % (projector.imgX*projector.imgY);
-					x =             xy  % projector.imgX;
-					y = floorfracf( xy,   projector.imgX);
-					if (z > projector.maxR)
-					{
-						if (z >= projector.imgZ - projector.maxR)
-							z = z - projector.imgZ;
-						else
-							x = projector.maxR;
-					}
-				}
+				XFLOAT shifted_real, shifted_imag;
+				if (DATA3D)
+					translatePixel(x, y, z, s_tx[itrans], s_ty[itrans], s_tz[itrans], img_real, img_imag, shifted_real, shifted_imag);
 				else
-				{
-					x =             pixel % projector.imgX;
-					y = floorfracf( pixel , projector.imgX);
-				}
-				if (y > projector.maxR)
-				{
-					if (y >= projector.imgY - projector.maxR)
-						y = y - projector.imgY;
-					else
-						x = projector.maxR;
-				}
+					translatePixel(x, y, s_tx[itrans], s_ty[itrans], img_real, img_imag, shifted_real, shifted_imag);
 
-				if(DATA3D)
-					projector.project3Dmodel(
-						x,y,z,
-						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]), __ldg(&g_eulers[ix*9+2]),
-						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]), __ldg(&g_eulers[ix*9+5]),
-						__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]), __ldg(&g_eulers[ix*9+8]),
-						ref_real, ref_imag);
-				else if(REF3D)
-					projector.project3Dmodel(
-						x,y,
-						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
-						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
-						__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]),
-						ref_real, ref_imag);
-				else
-					projector.project2Dmodel(
-						x,y,
-						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
-						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
-						ref_real, ref_imag);
-
-				for (int itrans=0; itrans<trans_num; itrans++) // finish all translations in each partial pass
-				{
-					iy = d_trans_idx[d_job_idx[bid]] + itrans;
-
-					if(DATA3D)
-						translatePixel(x, y, z, trans_x[iy], trans_y[iy], trans_z[iy], g_imgs_real[pixel], g_imgs_imag[pixel], shifted_real, shifted_imag);
-					else
-						translatePixel(x, y, trans_x[iy], trans_y[iy], g_imgs_real[pixel], g_imgs_imag[pixel], shifted_real, shifted_imag);
-
-					diff_real =  ref_real - shifted_real;
-					diff_imag =  ref_imag - shifted_imag;
-					s[itrans*block_sz + tid] += (diff_real * diff_real + diff_imag * diff_imag) * (XFLOAT)0.5 * __ldg(&g_corr_img[pixel]);
-				}
+				XFLOAT diff_real = ref_real - shifted_real;
+				XFLOAT diff_imag = ref_imag - shifted_imag;
+				sum[itrans] += (diff_real * diff_real + diff_imag * diff_imag) * corr_half;
 			}
-			__syncthreads();
 		}
-		for(int j=(block_sz/2); j>0; j/=2)
+	};
+
+	if (REF3D && !DATA3D)
+	{
+		// 2D-tiled traversal (16 x block_sz/16, 8x4 warp sub-tiles) keeps all warps
+		// in a compact 3D texture footprint for L1/TEX cache locality.
+		constexpr int tileW = 16;
+		constexpr int tileH = block_sz / 16;
+		unsigned warp_id_t = tid >> 5;
+		unsigned lane_t = tid & 31u;
+		int tx_off = (int)(((warp_id_t & 1u) << 3) | (lane_t & 7u));
+		int ty_off = (int)(((warp_id_t >> 1) << 2) | (lane_t >> 3));
+		for (int y0 = 0; y0 < imgY; y0 += tileH)
 		{
-			if(tid<j)
+			int raw_y = y0 + ty_off;
+			for (int x0 = 0; x0 < (int)imgX; x0 += tileW)
 			{
-				for (int itrans=0; itrans<trans_num; itrans++) // finish all translations in each partial pass
+				int raw_x = x0 + tx_off;
+				if (raw_x < (int)imgX && raw_y < imgY)
 				{
-					s[itrans*block_sz+tid] += s[itrans*block_sz+tid+j];
+					unsigned pixel = (unsigned)raw_y * imgX + (unsigned)raw_x;
+					if (pixel < image_size)
+						accumulate_pixel(pixel, raw_x, raw_y, 0);
 				}
+				__syncthreads();
 			}
-			__syncthreads();
-		}
-		if (tid < trans_num)
-		{
-			s_outs[tid]=s[tid*block_sz]+sum_init;
-			iy=d_job_idx[bid]+tid;
-			g_diff2s[iy] += s_outs[tid];
 		}
 	}
-}
+	else
+	{
+		for (unsigned pixel = tid; pixel < image_size; pixel += block_sz)
+		{
+			int x, y, z = 0;
+			if (DATA3D)
+			{
+				z = (int)(pixel / imgXY);
+				unsigned xy = pixel - (unsigned)z * imgXY;
+				y = (int)(xy / imgX);
+				x = (int)(xy - (unsigned)y * imgX);
+				if (z > maxR)
+				{
+					if (z >= imgZ - maxR)
+						z -= imgZ;
+					else
+						x = maxR;
+				}
+			}
+			else
+			{
+				y = (int)(pixel / imgX);
+				x = (int)(pixel - (unsigned)y * imgX);
+			}
+			accumulate_pixel(pixel, x, y, z);
+		}
+	}
 
+	unsigned lane = tid & 31u;
+	unsigned warp_id = tid >> 5;
+
+	#pragma unroll
+	for (int itrans = 0; itrans < chunk_sz; itrans++)
+	{
+		if (itrans < (int)trans_num)
+		{
+			XFLOAT val = sum[itrans];
+			#pragma unroll
+			for (int offset = 16; offset > 0; offset >>= 1)
+				val += __shfl_down_sync(0xffffffffu, val, offset);
+			if (lane == 0)
+				warp_sums[itrans][warp_id] = val;
+		}
+	}
+
+	__syncthreads();
+
+	for (unsigned itrans = warp_id; itrans < trans_num; itrans += num_warps)
+	{
+		XFLOAT val = (lane < (unsigned)num_warps) ? warp_sums[itrans][lane] : (XFLOAT)0.0;
+		#pragma unroll
+		for (int offset = 16; offset > 0; offset >>= 1)
+			val += __shfl_down_sync(0xffffffffu, val, offset);
+		if (lane == 0)
+			g_diff2s[job_idx + itrans] += val + sum_init;
+	}
+}
 
 
 
@@ -462,151 +513,215 @@ __global__ void cuda_kernel_diff2_CC_coarse(
 
 template<bool REF3D, bool DATA3D, int block_sz,int chunk_sz>
 __global__ void cuda_kernel_diff2_CC_fine(
-		XFLOAT *g_eulers,
-		XFLOAT *g_imgs_real,
-		XFLOAT *g_imgs_imag,
-		XFLOAT *g_trans_x,
-		XFLOAT *g_trans_y,
-		XFLOAT *g_trans_z,
+		XFLOAT * __restrict__ g_eulers,
+		XFLOAT * __restrict__ g_imgs_real,
+		XFLOAT * __restrict__ g_imgs_imag,
+		XFLOAT * __restrict__ g_trans_x,
+		XFLOAT * __restrict__ g_trans_y,
+		XFLOAT * __restrict__ g_trans_z,
 		AccProjectorKernel projector,
-		XFLOAT *g_corr_img,
-		XFLOAT *g_diff2s,
+		XFLOAT * __restrict__ g_corr_img,
+		XFLOAT * __restrict__ g_diff2s,
 		unsigned image_size,
 		XFLOAT sum_init,
 		XFLOAT exp_local_sqrtXi2,
 		unsigned long orientation_num,
 		unsigned long translation_num,
 		unsigned long todo_blocks,
-		unsigned long *d_rot_idx,
-		unsigned long *d_trans_idx,
-		unsigned long *d_job_idx,
-		unsigned long *d_job_num
+		unsigned long * __restrict__ d_rot_idx,
+		unsigned long * __restrict__ d_trans_idx,
+		unsigned long * __restrict__ d_job_idx,
+		unsigned long * __restrict__ d_job_num
 		)
 {
-	int bid = blockIdx.y * gridDim.x + blockIdx.x;
-	int tid = threadIdx.x;
+	unsigned long bid = (unsigned long)blockIdx.y * gridDim.x + blockIdx.x;
+	if (bid >= todo_blocks) return;
 
-//    // Specialize BlockReduce for a 1D block of 128 threads on type XFLOAT
-//    typedef cub::BlockReduce<XFLOAT, 128> BlockReduce;
-//    // Allocate shared memory for BlockReduce
-//    __shared__ typename BlockReduce::TempStorage temp_storage;
+	unsigned tid = threadIdx.x;
+	unsigned trans_num = (unsigned)d_job_num[bid];
+	if (trans_num == 0) return;
 
-	int pixel;
-	XFLOAT ref_real, ref_imag, shifted_real, shifted_imag;
+	constexpr int num_warps = block_sz / 32;
+	__shared__ XFLOAT warp_sums[chunk_sz][num_warps];
+	__shared__ XFLOAT warp_sums_cc[num_warps];
+	__shared__ XFLOAT s_tx[chunk_sz];
+	__shared__ XFLOAT s_ty[chunk_sz];
+	__shared__ XFLOAT s_tz[chunk_sz];
 
-	__shared__ XFLOAT      s[block_sz*chunk_sz]; //We MAY have to do up to chunk_sz translations in each block
-	__shared__ XFLOAT   s_cc[block_sz*chunk_sz];
-	__shared__ XFLOAT s_outs[chunk_sz];
+	unsigned long job_idx = d_job_idx[bid];
+	unsigned long ix = d_rot_idx[job_idx];
+	unsigned long trans_idx_base = d_trans_idx[job_idx];
 
-	if( bid < todo_blocks ) // we only need to make
+	if (tid < trans_num)
 	{
-		unsigned trans_num   = d_job_num[bid]; //how many transes we have for this rot
-		for (int itrans=0; itrans<trans_num; itrans++)
+		unsigned long iy = trans_idx_base + tid;
+		s_tx[tid] = __ldg(&g_trans_x[iy]);
+		s_ty[tid] = __ldg(&g_trans_y[iy]);
+		if (DATA3D)
+			s_tz[tid] = __ldg(&g_trans_z[iy]);
+	}
+
+	XFLOAT e0 = __ldg(&g_eulers[ix*9  ]);
+	XFLOAT e1 = __ldg(&g_eulers[ix*9+1]);
+	XFLOAT e2 = DATA3D ? __ldg(&g_eulers[ix*9+2]) : (XFLOAT)0.0;
+	XFLOAT e3 = __ldg(&g_eulers[ix*9+3]);
+	XFLOAT e4 = __ldg(&g_eulers[ix*9+4]);
+	XFLOAT e5 = DATA3D ? __ldg(&g_eulers[ix*9+5]) : (XFLOAT)0.0;
+	XFLOAT e6 = (DATA3D || REF3D) ? __ldg(&g_eulers[ix*9+6]) : (XFLOAT)0.0;
+	XFLOAT e7 = (DATA3D || REF3D) ? __ldg(&g_eulers[ix*9+7]) : (XFLOAT)0.0;
+	XFLOAT e8 = DATA3D ? __ldg(&g_eulers[ix*9+8]) : (XFLOAT)0.0;
+
+	__syncthreads();
+
+	XFLOAT sum[chunk_sz];
+	#pragma unroll
+	for (int itrans = 0; itrans < chunk_sz; itrans++)
+		sum[itrans] = (XFLOAT)0.0;
+	XFLOAT sum_cc = (XFLOAT)0.0;
+
+	unsigned imgX = (unsigned)projector.imgX;
+	int imgY = projector.imgY;
+	unsigned imgXY = imgX * (unsigned)imgY;
+	int imgZ = projector.imgZ;
+	int maxR = projector.maxR;
+
+	auto accumulate_pixel = [&](unsigned pixel, int x, int y, int z) {
+		if (y > maxR)
 		{
-			s[   itrans*block_sz+tid] = 0.0f;
-			s_cc[itrans*block_sz+tid] = 0.0f;
+			if (y >= imgY - maxR)
+				y -= imgY;
+			else
+				x = maxR;
 		}
-		__syncthreads();
-		// index of comparison
-		unsigned long int ix = d_rot_idx[d_job_idx[bid]];
-		unsigned long int iy;
-		unsigned pass_num( ceilfracf(image_size,block_sz) );
 
-		for (unsigned pass = 0; pass < pass_num; pass++) // finish an entire ref image each block
+		XFLOAT ref_real, ref_imag;
+		if (DATA3D)
+			projector.project3Dmodel(x, y, z, e0, e1, e2, e3, e4, e5, e6, e7, e8, ref_real, ref_imag);
+		else if (REF3D)
+			projector.project3Dmodel(x, y, e0, e1, e3, e4, e6, e7, ref_real, ref_imag);
+		else
+			projector.project2Dmodel(x, y, e0, e1, e3, e4, ref_real, ref_imag);
+
+		XFLOAT img_real = __ldg(&g_imgs_real[pixel]);
+		XFLOAT img_imag = __ldg(&g_imgs_imag[pixel]);
+		XFLOAT corr = __ldg(&g_corr_img[pixel]);
+		XFLOAT ref_real_c = ref_real * corr;
+		XFLOAT ref_imag_c = ref_imag * corr;
+
+		sum_cc += ref_real_c * ref_real + ref_imag_c * ref_imag;
+
+		#pragma unroll
+		for (int itrans = 0; itrans < chunk_sz; itrans++)
 		{
-			pixel = (pass * block_sz) + tid;
-
-			if(pixel < image_size)
+			if (itrans < (int)trans_num)
 			{
-				int x,y,z,xy;
-				if(DATA3D)
-				{
-					z =  floorfracf(pixel, projector.imgX*projector.imgY);
-					xy = pixel % (projector.imgX*projector.imgY);
-					x =             xy  % projector.imgX;
-					y = floorfracf( xy,   projector.imgX);
-					if (z > projector.maxR)
-					{
-						if (z >= projector.imgZ - projector.maxR)
-							z = z - projector.imgZ;
-						else
-							x = projector.maxR;
-					}
-				}
+				XFLOAT shifted_real, shifted_imag;
+				if (DATA3D)
+					translatePixel(x, y, z, s_tx[itrans], s_ty[itrans], s_tz[itrans], img_real, img_imag, shifted_real, shifted_imag);
 				else
+					translatePixel(x, y, s_tx[itrans], s_ty[itrans], img_real, img_imag, shifted_real, shifted_imag);
+
+				sum[itrans] += ref_real_c * shifted_real + ref_imag_c * shifted_imag;
+			}
+		}
+	};
+
+	if (REF3D && !DATA3D)
+	{
+		// 2D-tiled traversal (16 x block_sz/16, 8x4 warp sub-tiles) keeps all warps
+		// in a compact 3D texture footprint for L1/TEX cache locality.
+		constexpr int tileW = 16;
+		constexpr int tileH = block_sz / 16;
+		unsigned warp_id_t = tid >> 5;
+		unsigned lane_t = tid & 31u;
+		int tx_off = (int)(((warp_id_t & 1u) << 3) | (lane_t & 7u));
+		int ty_off = (int)(((warp_id_t >> 1) << 2) | (lane_t >> 3));
+		for (int y0 = 0; y0 < imgY; y0 += tileH)
+		{
+			int raw_y = y0 + ty_off;
+			for (int x0 = 0; x0 < (int)imgX; x0 += tileW)
+			{
+				int raw_x = x0 + tx_off;
+				if (raw_x < (int)imgX && raw_y < imgY)
 				{
-					x =             pixel % projector.imgX;
-					y = floorfracf( pixel , projector.imgX);
+					unsigned pixel = (unsigned)raw_y * imgX + (unsigned)raw_x;
+					if (pixel < image_size)
+						accumulate_pixel(pixel, raw_x, raw_y, 0);
 				}
-
-				if (y > projector.maxR)
+				__syncthreads();
+			}
+		}
+	}
+	else
+	{
+		for (unsigned pixel = tid; pixel < image_size; pixel += block_sz)
+		{
+			int x, y, z = 0;
+			if (DATA3D)
+			{
+				z = (int)(pixel / imgXY);
+				unsigned xy = pixel - (unsigned)z * imgXY;
+				y = (int)(xy / imgX);
+				x = (int)(xy - (unsigned)y * imgX);
+				if (z > maxR)
 				{
-					if (y >= projector.imgY - projector.maxR)
-						y = y - projector.imgY;
+					if (z >= imgZ - maxR)
+						z -= imgZ;
 					else
-						x = projector.maxR;
-				}
-
-				if(DATA3D)
-					projector.project3Dmodel(
-						x,y,z,
-						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]), __ldg(&g_eulers[ix*9+2]),
-						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]), __ldg(&g_eulers[ix*9+5]),
-						__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]), __ldg(&g_eulers[ix*9+8]),
-						ref_real, ref_imag);
-				else if(REF3D)
-					projector.project3Dmodel(
-						x,y,
-						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
-						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
-						__ldg(&g_eulers[ix*9+6]), __ldg(&g_eulers[ix*9+7]),
-						ref_real, ref_imag);
-				else
-					projector.project2Dmodel(
-						x,y,
-						__ldg(&g_eulers[ix*9  ]), __ldg(&g_eulers[ix*9+1]),
-						__ldg(&g_eulers[ix*9+3]), __ldg(&g_eulers[ix*9+4]),
-						ref_real, ref_imag);
-
-				for (int itrans=0; itrans<trans_num; itrans++) // finish all translations in each partial pass
-				{
-					iy = d_trans_idx[d_job_idx[bid]] + itrans;
-
-					if(DATA3D)
-						translatePixel(x, y, z, g_trans_x[iy], g_trans_y[iy], g_trans_z[iy], g_imgs_real[pixel], g_imgs_imag[pixel], shifted_real, shifted_imag);
-					else
-						translatePixel(x, y,    g_trans_x[iy], g_trans_y[iy],                g_imgs_real[pixel], g_imgs_imag[pixel], shifted_real, shifted_imag);
-
-					s[   itrans*block_sz + tid] += (ref_real * shifted_real + ref_imag * shifted_imag) * __ldg(&g_corr_img[pixel]);
-					s_cc[itrans*block_sz + tid] += (ref_real*ref_real + ref_imag*ref_imag) * __ldg(&g_corr_img[pixel]);
+						x = maxR;
 				}
 			}
-			__syncthreads();
-		}
-		for(int j=(block_sz/2); j>0; j/=2)
-		{
-			if(tid<j)
+			else
 			{
-				for (int itrans=0; itrans<trans_num; itrans++) // finish all translations in each partial pass
-				{
-					s[   itrans*block_sz+tid] += s[   itrans*block_sz+tid+j];
-					s_cc[itrans*block_sz+tid] += s_cc[itrans*block_sz+tid+j];
-				}
+				y = (int)(pixel / imgX);
+				x = (int)(pixel - (unsigned)y * imgX);
 			}
-			__syncthreads();
+			accumulate_pixel(pixel, x, y, z);
 		}
-		if (tid < trans_num)
+	}
+
+	unsigned lane = tid & 31u;
+	unsigned warp_id = tid >> 5;
+
+	#pragma unroll
+	for (int offset = 16; offset > 0; offset >>= 1)
+		sum_cc += __shfl_down_sync(0xffffffffu, sum_cc, offset);
+	if (lane == 0)
+		warp_sums_cc[warp_id] = sum_cc;
+
+	#pragma unroll
+	for (int itrans = 0; itrans < chunk_sz; itrans++)
+	{
+		if (itrans < (int)trans_num)
+		{
+			XFLOAT val = sum[itrans];
+			#pragma unroll
+			for (int offset = 16; offset > 0; offset >>= 1)
+				val += __shfl_down_sync(0xffffffffu, val, offset);
+			if (lane == 0)
+				warp_sums[itrans][warp_id] = val;
+		}
+	}
+
+	__syncthreads();
+
+	for (unsigned itrans = warp_id; itrans < trans_num; itrans += num_warps)
+	{
+		XFLOAT val = (lane < (unsigned)num_warps) ? warp_sums[itrans][lane] : (XFLOAT)0.0;
+		XFLOAT val_cc = (lane < (unsigned)num_warps) ? warp_sums_cc[lane] : (XFLOAT)0.0;
+		#pragma unroll
+		for (int offset = 16; offset > 0; offset >>= 1)
+		{
+			val += __shfl_down_sync(0xffffffffu, val, offset);
+			val_cc += __shfl_down_sync(0xffffffffu, val_cc, offset);
+		}
+		if (lane == 0)
 		{
 #ifdef ACC_DOUBLE_PRECISION
-			s_outs[tid]= - s[tid*block_sz] / (sqrt(s_cc[tid*block_sz]));
+			g_diff2s[job_idx + itrans] += -val / sqrt(val_cc);
 #else
-			s_outs[tid]= - s[tid*block_sz] / (sqrtf(s_cc[tid*block_sz]));
+			g_diff2s[job_idx + itrans] += -val / sqrtf(val_cc);
 #endif
-		}
-		if (tid < trans_num)
-		{
-			iy=d_job_idx[bid]+tid;
-			g_diff2s[iy] += s_outs[tid];
 		}
 	}
 }
